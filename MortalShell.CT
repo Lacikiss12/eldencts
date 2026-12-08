@@ -1,0 +1,498 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CheatTable CheatEngineTableVersion="45">
+<CheatEntries>
+<CheatEntry>
+<ID>0</ID>
+<Description>"Mortal Shell Engine - ELOSZOR EZT kapcsold be"</Description>
+<Options moHideChildren="1" moDeactivateChildrenAsWell="1"/>
+<VariableType>Auto Assembler Script</VariableType>
+<AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+MS = MS or {}
+local M = MS
+M.MOD = 'Dungeonhaven-Win64-Shipping.exe'
+
+if getAddressSafe(M.MOD) == nil then
+  openProcess(M.MOD)
+  if getAddressSafe(M.MOD) == nil then
+    error('A Mortal Shell (Dungeonhaven-Win64-Shipping.exe) nem fut / nem csatolhato.')
+  end
+end
+
+local asm = [[
+aobscanmodule(ms_pe,Dungeonhaven-Win64-Shipping.exe,40 55 56 57 41 54 41 55 41 56 41 57 48 81 EC * * * * 48 8D 6C 24 * 48 89 9D * * * * 48 8B 05 * * * * 48 33 C5 48 89 85 * * * * 8B 41 0C 45 33 F6 3B 05 * * * * 4D 8B F8 48 8B F2 4C 8B E1)
+aobscanmodule(ms_gn,Dungeonhaven-Win64-Shipping.exe,48 8D 0D * * * * E8 * * * * C6 05 * * * * 01 0F 10 03)
+aobscanmodule(ms_gw,Dungeonhaven-Win64-Shipping.exe,48 8B 1D * * * * 48 85 DB 74 * 41 B0 01)
+alloc(ms_mem,$11000,ms_pe)
+label(ms_data)
+label(ms_hook)
+label(ms_h1)
+label(ms_dmg)
+label(ms_notplayer)
+label(ms_queue)
+label(ms_drain)
+label(ms_loop)
+label(ms_done)
+label(ms_orig)
+label(ms_tramp)
+registersymbol(ms_pe)
+registersymbol(ms_gn)
+registersymbol(ms_gw)
+registersymbol(ms_data)
+
+ms_mem:
+ms_hook:
+  mov rax,ms_data
+  lock inc dword ptr [rax+40]
+  cmp rcx,[rax+10]
+  jne ms_h1
+  lock inc dword ptr [rax+44]
+ms_h1:
+  test r8,r8
+  je ms_queue
+  mov r10d,[rdx+18]
+  cmp r10d,[rax+08]
+  je ms_dmg
+  cmp r10d,[rax+0C]
+  je ms_dmg
+  jmp ms_queue
+ms_dmg:
+  lock inc dword ptr [rax+48]
+  mov [rax+54],r10d
+  mov [rax+58],rcx
+  cmp rcx,[rax+10]
+  jne ms_notplayer
+  cmp dword ptr [rax],0
+  je ms_queue
+  mov dword ptr [r8],0
+  jmp ms_queue
+ms_notplayer:
+  cmp dword ptr [rax+28],0
+  je ms_queue
+  movss xmm0,[r8]
+  mulss xmm0,[rax+04]
+  movss [r8],xmm0
+  lock inc dword ptr [rax+4C]
+ms_queue:
+  cmp dword ptr [rax+20],0
+  je ms_orig
+  cmp dword ptr [rax+24],0
+  jne ms_orig
+  cmp rcx,[rax+10]
+  jne ms_orig
+  mov r10d,[rax+34]
+  test r10d,r10d
+  je ms_drain
+  cmp r10d,[rdx+18]
+  jne ms_orig
+ms_drain:
+  mov dword ptr [rax+24],1
+  push rcx
+  push rdx
+  push r8
+  push rsi
+  push rdi
+  push rbx
+  sub rsp,28
+  mov rbx,rax
+  lea rsi,[rbx+100]
+  mov edi,[rbx+20]
+ms_loop:
+  test edi,edi
+  je ms_done
+  mov rcx,[rsi]
+  mov rdx,[rsi+08]
+  mov r8,[rsi+10]
+  call ms_tramp
+  lock inc dword ptr [rbx+50]
+  add rsi,18
+  dec edi
+  jmp ms_loop
+ms_done:
+  mov dword ptr [rbx+20],0
+  mov dword ptr [rbx+24],0
+  add rsp,28
+  pop rbx
+  pop rdi
+  pop rsi
+  pop r8
+  pop rdx
+  pop rcx
+ms_orig:
+ms_tramp:
+  push rbp
+  push rsi
+  push rdi
+  push r12
+  jmp ms_pe+6
+
+ms_mem+1000:
+ms_data:
+
+ms_pe:
+  jmp ms_hook
+  nop
+]]
+
+local ok, info = autoAssemble(asm)
+if not ok then error('Engine hook hiba (AOB nem talalhato?): ' .. tostring(info)) end
+M.disableInfo = info
+if readBytes(getAddress('ms_pe'), 1) ~= 0xE9 then error('A hook nem irodott be a ProcessEvent-be!') end
+
+local function rq(a) if a == nil or a == 0 then return 0 end return readQword(a) or 0 end
+local function rd(a) if a == nil or a == 0 then return 0 end local v = readInteger(a) or 0; if v &gt;= 0x80000000 then v = v - 0x100000000 end return v end
+local function rb(a) if a == nil or a == 0 then return 0 end return readBytes(a, 1) or 0 end
+local function rf(a) if a == nil or a == 0 then return 0 end return readFloat(a) or 0 end
+M.rq, M.rd, M.rb, M.rf = rq, rd, rb, rf
+
+local function rip(a, dispOff, len) return a + len + rd(a + dispOff) end
+M.D = getAddress('ms_data')
+M.NamePool = rip(getAddress('ms_gn'), 3, 7)
+M.GWorld = rip(getAddress('ms_gw'), 3, 7)
+
+-- default values
+writeFloat(M.D + 0x04, 10.0)   -- damage multiplier
+writeFloat(M.D + 0x2C, 100.0)  -- vac range (meter), 0 = unlimited
+writeInteger(M.D + 0x30, 1)    -- kill all: reward to player
+M.god, M.vac = false, false
+M.lastVac = 0
+M.pending = {}
+M.nameCache, M.isaCache, M.funcCache, M.propCache = {}, {}, {}, {}
+M.ZERO = {}
+for i = 1, 0xA0 do M.ZERO[i] = 0 end
+
+-- ---------- UE4 reflection helpers (UE 4.25 layout) ----------
+function M.fname(idx)
+  local c = M.nameCache[idx]; if c then return c end
+  local block = idx &gt;&gt; 16
+  local off = (idx &amp; 0xFFFF) * 2
+  local bp = rq(M.NamePool + 0x10 + block * 8)
+  if bp == 0 then return '' end
+  local h = (readSmallInteger(bp + off) or 0) &amp; 0xFFFF
+  local len = h &gt;&gt; 6
+  local s
+  if (h &amp; 1) == 1 then s = readString(bp + off + 2, len * 2, true) else s = readString(bp + off + 2, len) end
+  s = s or ''
+  M.nameCache[idx] = s
+  return s
+end
+function M.oname(o) return M.fname(rd(o + 0x18) &amp; 0xFFFFFFFF) end
+
+function M.isA(cls, target)
+  local t = M.isaCache[target]; if not t then t = {}; M.isaCache[target] = t end
+  local r = t[cls]; if r ~= nil then return r end
+  r = false
+  local x, n = cls, 0
+  while x ~= 0 and n &lt; 64 do
+    if M.oname(x) == target then r = true; break end
+    x = rq(x + 0x40); n = n + 1
+  end
+  t[cls] = r
+  return r
+end
+
+function M.findFunc(cls, name)
+  local key = cls .. ':' .. name
+  local r = M.funcCache[key]; if r ~= nil then return r end
+  r = false
+  local x, n = cls, 0
+  while x ~= 0 and n &lt; 64 and not r do
+    local f, k = rq(x + 0x48), 0
+    while f ~= 0 and k &lt; 5000 do
+      if M.oname(f) == name then r = f; break end
+      f = rq(f + 0x28); k = k + 1
+    end
+    x = rq(x + 0x40); n = n + 1
+  end
+  M.funcCache[key] = r
+  return r
+end
+
+function M.findProp(cls, name)
+  local key = cls .. ':' .. name
+  local r = M.propCache[key]; if r ~= nil then return r end
+  r = false
+  local x, n = cls, 0
+  while x ~= 0 and n &lt; 64 and not r do
+    local f, k = rq(x + 0x50), 0
+    while f ~= 0 and k &lt; 5000 do
+      if M.fname(rd(f + 0x28) &amp; 0xFFFFFFFF) == name then r = rd(f + 0x4C); break end
+      f = rq(f + 0x20); k = k + 1
+    end
+    x = rq(x + 0x40); n = n + 1
+  end
+  M.propCache[key] = r
+  return r
+end
+
+-- ---------- game access ----------
+function M.player()
+  local w = rq(M.GWorld); if w == 0 then return nil end
+  local gi = rq(w + 0x188); if gi == 0 then return nil end
+  local lp = rq(rq(gi + 0x38)); if lp == 0 then return nil end
+  local pc = rq(lp + 0x30); if pc == 0 then return nil end
+  local pawn = rq(pc + 0x2A0); if pawn == 0 then return nil end
+  return pawn, pc
+end
+
+function M.forEachActor(fn)
+  local w = rq(M.GWorld); if w == 0 then return end
+  local lv = rq(w + 0x148); local n = rd(w + 0x150)
+  if lv == 0 or n &lt;= 0 or n &gt; 4096 then return end
+  for i = 0, n - 1 do
+    local l = rq(lv + i * 8)
+    if l ~= 0 then
+      local arr = rq(l + 0x98); local cnt = rd(l + 0xA0)
+      if arr ~= 0 and cnt &gt; 0 and cnt &lt; 500000 then
+        for j = 0, cnt - 1 do
+          local a = rq(arr + j * 8)
+          if a ~= 0 then
+            local c = rq(a + 0x10)
+            if c ~= 0 then fn(a, c) end
+          end
+        end
+      end
+    end
+  end
+end
+
+function M.loc(actor)
+  local root = rq(actor + 0x130); if root == 0 then return nil end
+  return rf(root + 0x11C), rf(root + 0x120), rf(root + 0x124), rf(root + 0x12C)
+end
+
+-- calls = { {obj, func, writerFn(paramsAddr)}, ... }  -&gt; executed on game thread by the hook
+function M.enqueue(calls)
+  for _, c in ipairs(calls) do M.pending[#M.pending + 1] = c end
+  M.flush()
+end
+
+function M.flush()
+  if #M.pending == 0 then return end
+  if rd(M.D + 0x20) ~= 0 or rd(M.D + 0x24) ~= 0 then return end
+  local n = math.min(#M.pending, 256)
+  for i = 1, n do
+    local c = table.remove(M.pending, 1)
+    local e = M.D + 0x100 + (i - 1) * 0x18
+    local p = M.D + 0x2000 + (i - 1) * 0xA0
+    writeBytes(p, M.ZERO)
+    c[3](p)
+    writeQword(e, c[1]); writeQword(e + 8, c[2]); writeQword(e + 0x10, p)
+  end
+  writeInteger(M.D + 0x20, n)
+end
+
+-- ---------- features ----------
+function M.killAll()
+  local pawn, pc = M.player()
+  if not pawn then return 0 end
+  local reward = rd(M.D + 0x30) ~= 0
+  local calls = {}
+  M.forEachActor(function(a, c)
+    if M.isA(c, 'EnemyCharacter_C') then
+      local deadOff = M.findProp(c, 'IsDead_BaseChar')
+      local hpOff = M.findProp(c, 'Health')
+      local f = M.findFunc(c, 'ReceiveAnyDamage')
+      if f and hpOff and (not deadOff or rb(a + deadOff) == 0) and rf(a + hpOff) &gt; 0 then
+        calls[#calls + 1] = { a, f, function(p)
+          writeFloat(p, 9999999.0)
+          if reward then writeQword(p + 0x10, pc); writeQword(p + 0x18, pawn) end
+        end }
+      end
+    end
+  end)
+  M.enqueue(calls)
+  return #calls
+end
+
+function M.doVac()
+  local pawn = M.player(); if not pawn then return 0 end
+  local px, py, pz, yaw = M.loc(pawn); if not px then return 0 end
+  local range = rf(M.D + 0x2C) * 100.0
+  local calls, k = {}, 0
+  M.forEachActor(function(a, c)
+    if M.isA(c, 'World_Actor_C') then
+      if (rb(a + 0x58) &amp; 0x20) ~= 0 then return end       -- bHidden (already picked / respawning)
+      local wu = M.findProp(c, 'WasUsed')
+      if wu and rb(a + wu) ~= 0 then return end
+      local x, y, z = M.loc(a); if not x then return end
+      local dx, dy, dz = x - px, y - py, z - pz
+      local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+      if d &lt; 250 then return end
+      if range &gt; 0 and d &gt; range then return end
+      local f = M.findFunc(c, 'K2_SetActorLocation'); if not f then return end
+      local ang = math.rad(yaw + ((k % 7) - 3) * 20)
+      local dist = 140 + math.floor(k / 7) * 40
+      local tx, ty, tz = px + math.cos(ang) * dist, py + math.sin(ang) * dist, pz - 40
+      k = k + 1
+      calls[#calls + 1] = { a, f, function(p)
+        writeFloat(p, tx); writeFloat(p + 4, ty); writeFloat(p + 8, tz)
+        writeBytes(p + 0x98, 1)   -- bTeleport
+      end }
+    end
+  end)
+  M.enqueue(calls)
+  return #calls
+end
+
+function M.tick()
+  local pawn, pc = M.player()
+  writeQword(M.D + 0x10, pawn or 0)
+  writeQword(M.D + 0x18, pc or 0)
+  if not pawn then return end
+  if rd(M.D + 0x08) == 0 or rd(M.D + 0x34) == 0 then
+    local pcls = rq(pawn + 0x10)
+    local fa = M.findFunc(pcls, 'ReceiveAnyDamage')
+    local fp = M.findFunc(pcls, 'ReceivePointDamage')
+    local ft = M.findFunc(pcls, 'ReceiveTick')
+    if fa and fp and ft then
+      writeInteger(M.D + 0x08, rd(fa + 0x18)); writeInteger(M.D + 0x0C, rd(fp + 0x18))
+      writeInteger(M.D + 0x34, rd(ft + 0x18))
+    end
+  end
+  if M.god then
+    local pcc = rq(pc + 0x10)
+    local hp, mx = M.findProp(pcc, 'PlayerHealth'), M.findProp(pcc, 'PlayerMaxHealth')
+    if hp and mx then
+      local maxv = rd(pc + mx)
+      if maxv &gt; 0 and rf(pc + hp) &lt; maxv then writeFloat(pc + hp, maxv) end
+    end
+    local inv = M.findProp(rq(pawn + 0x10), 'IsInvulnerable?')
+    if inv then writeBytes(pawn + inv, 1) end
+  end
+  if M.vac and getTickCount() - M.lastVac &gt; 2000 then
+    M.lastVac = getTickCount()
+    if #M.pending == 0 then M.doVac() end
+  end
+  M.flush()
+end
+
+function M.status()
+  local s = string.format('hook hivasok=%d, karakter=%d, sebzes-esemeny=%d, szorozva=%d, vegrehajtott=%d, sorban=%d, pending=%d',
+    rd(M.D + 0x40), rd(M.D + 0x44), rd(M.D + 0x48), rd(M.D + 0x4C), rd(M.D + 0x50), rd(M.D + 0x20), #M.pending)
+  print(s); return s
+end
+
+if M.timer then M.timer.destroy() end
+M.timer = createTimer(nil, false)
+M.timer.Interval = 100
+M.timer.OnTimer = function() local ok, err = pcall(M.tick); if not ok then print('MS tick: ' .. tostring(err)) end end
+M.timer.Enabled = true
+
+[DISABLE]
+if MS then
+  if MS.timer then MS.timer.destroy(); MS.timer = nil end
+  autoAssemble([[
+ms_pe:
+  db 40 55 56 57 41 54
+unregistersymbol(ms_pe)
+unregistersymbol(ms_gn)
+unregistersymbol(ms_gw)
+unregistersymbol(ms_data)
+]])
+  MS.pending = {}
+end
+</AssemblerScript>
+
+<CheatEntries><CheatEntry>
+<ID>1</ID>
+<Description>"Sebezhetetlenseg / God mode (F5)"</Description>
+<VariableType>Auto Assembler Script</VariableType>
+<AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+if not MS or not MS.D then error('Elobb az Engine scriptet kapcsold be!') end
+MS.god = true
+writeInteger(MS.D, 1)
+[DISABLE]
+if MS and MS.D then
+  MS.god = false
+  writeInteger(MS.D, 0)
+  local pawn = MS.player()
+  if pawn then
+    local inv = MS.findProp(MS.rq(pawn + 0x10), 'IsInvulnerable?')
+    if inv then writeBytes(pawn + inv, 0) end
+  end
+end
+</AssemblerScript>
+<Hotkeys><Hotkey><Action>Toggle Activation</Action><Keys><Key>116</Key></Keys><ID>0</ID></Hotkey></Hotkeys>
+
+</CheatEntry>
+<CheatEntry>
+<ID>2</ID>
+<Description>"Damage multiplier (F6)"</Description>
+<Options moHideChildren="0"/>
+<VariableType>Auto Assembler Script</VariableType>
+<AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+if not MS or not MS.D then error('Elobb az Engine scriptet kapcsold be!') end
+writeInteger(MS.D + 0x28, 1)
+[DISABLE]
+if MS and MS.D then writeInteger(MS.D + 0x28, 0) end
+</AssemblerScript>
+<Hotkeys><Hotkey><Action>Toggle Activation</Action><Keys><Key>117</Key></Keys><ID>0</ID></Hotkey></Hotkeys>
+<CheatEntries><CheatEntry>
+<ID>3</ID>
+<Description>"Szorzo"</Description>
+<VariableType>Float</VariableType>
+<Address>ms_data+4</Address>
+</CheatEntry>
+</CheatEntries>
+</CheatEntry>
+<CheatEntry>
+<ID>4</ID>
+<Description>"Item Vac (F7)"</Description>
+<VariableType>Auto Assembler Script</VariableType>
+<AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+if not MS or not MS.D then error('Elobb az Engine scriptet kapcsold be!') end
+MS.vac = true
+MS.lastVac = 0
+[DISABLE]
+if MS then MS.vac = false end
+</AssemblerScript>
+<Hotkeys><Hotkey><Action>Toggle Activation</Action><Keys><Key>118</Key></Keys><ID>0</ID></Hotkey></Hotkeys>
+<CheatEntries><CheatEntry>
+<ID>5</ID>
+<Description>"Hatotav meterben (0 = vegtelen)"</Description>
+<VariableType>Float</VariableType>
+<Address>ms_data+2C</Address>
+</CheatEntry>
+</CheatEntries>
+</CheatEntry>
+<CheatEntry>
+<ID>6</ID>
+<Description>"Kill All (F8)"</Description>
+<VariableType>Auto Assembler Script</VariableType>
+<AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+if not MS or not MS.D then error('Elobb az Engine scriptet kapcsold be!') end
+local n = MS.killAll()
+print(string.format('Kill All: %d ellenfel', n))
+local mr = memrec or getAddressList().getMemoryRecordByDescription('Kill All (F8)')
+local t = createTimer(nil, false)
+t.Interval = 300
+t.OnTimer = function(tt) tt.destroy(); if mr then mr.Active = false end end
+t.Enabled = true
+[DISABLE]
+</AssemblerScript>
+<Hotkeys><Hotkey><Action>Toggle Activation</Action><Keys><Key>119</Key></Keys><ID>0</ID></Hotkey></Hotkeys>
+<CheatEntries><CheatEntry>
+<ID>7</ID>
+<Description>"Jutalom (tar) a jatekosnak: 1 = igen, 0 = nem"</Description>
+<VariableType>4 Bytes</VariableType>
+<Address>ms_data+30</Address>
+</CheatEntry>
+</CheatEntries>
+</CheatEntry>
+</CheatEntries>
+</CheatEntry>
+
+</CheatEntries>
+<UserdefinedSymbols/>
+<Comments>Mortal Shell (UE 4.25, Dungeonhaven-Win64-Shipping.exe) - kapcsold be az Engine scriptet, utana a funkciokat.</Comments>
+</CheatTable>

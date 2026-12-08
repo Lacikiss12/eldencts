@@ -1,0 +1,1752 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CheatTable CheatEngineTableVersion="45">
+  <CheatEntries><CheatEntry><ID>1197</ID><Description>"Open - DS2 SotFS Table (Steam, x64)"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+if process == nil or not process:lower():find("darksoulsii") then
+  error("Attach Cheat Engine to DarkSoulsII.exe first")
+end
+local aob = AOBScanModuleUnique("DarkSoulsII.exe", "48 8B 05 ?? ?? ?? ?? 48 8B 58 38 48 85 DB 74 ?? F6", "+X")
+if aob == nil or aob == 0 then error("GameManager AOB not found (unsupported game version?)") end
+local rel = readInteger(aob + 3)
+if rel &gt;= 0x80000000 then rel = rel - 0x100000000 end
+registerSymbol("BaseA", aob + 7 + rel, true)
+
+DS2 = DS2 or {}
+DS2.loops = DS2.loops or {}
+local function ptr(a) if a == nil then return nil end local v = readPointer(a) if v == nil or v == 0 then return nil end return v end
+function DS2.gm() return ptr(getAddressSafe("BaseA")) end
+function DS2.ctrl() local g = DS2.gm() return g and ptr(g + 0xD0) end
+function DS2.param() local c = DS2.ctrl() return c and ptr(c + 0x490) end
+function DS2.pos() local c = DS2.ctrl() if not c then return nil end local a = ptr(c + 0xF8) a = a and ptr(a + 0xF0) return a and (a + 0x20) end
+function DS2.data() return getAddressSafe("ds2_data") end
+function DS2.autoOff(mr)
+  local t = createTimer(nil)
+  t.Interval = 30
+  t.OnTimer = function(tt) tt.destroy() mr.Active = false end
+end
+function DS2.startLoop(key, interval, fn)
+  DS2.stopLoop(key)
+  local t = createTimer(nil)
+  t.Interval = interval
+  t.OnTimer = function() pcall(fn) end
+  DS2.loops[key] = t
+end
+function DS2.stopLoop(key)
+  local t = DS2.loops[key]
+  if t then t.destroy() DS2.loops[key] = nil end
+end
+function DS2.savePos(slot)
+  local p, d = DS2.pos(), DS2.data()
+  if not p then error("Player not loaded") end
+  local b = d + 0x20 + slot * 0x10
+  writeFloat(b, readFloat(p)) writeFloat(b + 4, readFloat(p + 4)) writeFloat(b + 8, readFloat(p + 8))
+  writeInteger(b + 0xC, 1)
+end
+function DS2.loadPos(slot)
+  local p, d = DS2.pos(), DS2.data()
+  if not p then error("Player not loaded") end
+  local b = d + 0x20 + slot * 0x10
+  if readInteger(b + 0xC) ~= 1 then error("Slot #" .. slot .. " is empty") end
+  writeFloat(p, readFloat(b)) writeFloat(p + 4, readFloat(b + 4)) writeFloat(p + 8, readFloat(b + 8))
+end
+local function aobFn(key, pat)
+  DS2.fn = DS2.fn or {}
+  if DS2.fn[key] then return DS2.fn[key] end
+  local a = AOBScanModuleUnique("DarkSoulsII.exe", pat, "+X")
+  if a == nil or a == 0 then error(key .. " AOB not found") end
+  DS2.fn[key] = a
+  return a
+end
+function DS2.giveItem(id, qty, upgrade, infusion, silent)
+  local fDur = aobFn("ItemDurability", "40 53 48 83 EC 30 48 8B D9 48 8B 49 08 0F 29 74 24 20 0F 57 F6")
+  local fGive = aobFn("ItemGive", "48 89 5C 24 18 56 57 41 56 48 83 EC 30 45 8B F1 41 8B F0")
+  local g = DS2.gm() if not g then error("Game not loaded") end
+  local inv = ptr(g + 0xA8) inv = inv and ptr(inv + 0x10)
+  local bag = inv and ptr(inv + 0x10)
+  if not bag then error("Player inventory not found - load your character first") end
+  if qty &lt; 1 then qty = 1 end
+  if qty &gt; 99 then qty = 99 end
+  local s = string.format([[
+alloc(ds2_give,0x200)
+createthread(ds2_give)
+label(ds2_item)
+ds2_give:
+sub rsp,48
+mov rcx,%X
+mov edx,%X
+mov rax,%X
+call rax
+movss [ds2_item+8],xmm0
+mov rcx,%X
+mov rdx,ds2_item
+mov r8d,1
+mov r9d,%d
+mov rax,%X
+call rax
+add rsp,48
+ret
+align 10 CC
+ds2_item:
+dd 0
+dd %X
+dd 0
+dw %X
+db %X %X
+]], bag, id, fDur, bag, silent and 1 or 0, fGive, id, qty, upgrade &amp; 0xFF, infusion &amp; 0xFF)
+  if not autoAssemble(s) then error("ItemGive assemble failed") end
+end
+DS2.bossFamily = {}
+for _, v in ipairs({212000,226100,303300,305000,305200,309600,309700,318010,324000,325000,326000,332000,333000,334000,500000,501000,503000,504000,506100,506200,514600,600000,602000,603000,607000,611010,611500,619110,625000,626000,627000,628000,675000,679000,679100,680000,681000,682000,690000,692000,862000,863000,864000,154000,154010,154020,137021}) do DS2.bossFamily[v // 100] = true end
+DS2.bossExact = {}
+for _, v in ipairs({106001,118001,127002,133001,147004,157008,157013,157025,506101,611510,679002,685000,686000,687000}) do DS2.bossExact[v] = true end
+function DS2.isBoss(id) return DS2.bossExact[id] or DS2.bossFamily[id // 100] or false end
+-- [BaseA]+18 = character manager: +50 player, +80..+2C8 = 74 character slots
+-- chr+28 EnemyParam id, chr+30 type (1 player, 2 enemy, 4 NPC), chr+168 HP
+function DS2.forEachEnemy(fn)
+  local g = DS2.gm() if not g then return end
+  local m = ptr(g + 0x18) if not m then return end
+  for i = 0, 73 do
+    local c = ptr(m + 0x80 + i * 8)
+    if c and readInteger(c + 0x30) == 2 then fn(c, readInteger(c + 0x28)) end
+  end
+end
+function DS2.killAll()
+  local n = 0
+  DS2.forEachEnemy(function(c, id)
+    if not DS2.isBoss(id) and readInteger(c + 0x168, true) &gt; 0 then writeInteger(c + 0x168, 0) n = n + 1 end
+  end)
+  return n
+end
+function DS2.warp(id)
+  local f = aobFn("BonfireWarp", "48 89 5C 24 08 57 48 83 EC 60 48 8B 05 ?? ?? ?? ?? 8B F9 48 8B 58 70")
+  if not DS2.ctrl() then error("Load your character first") end
+  local s = string.format([[
+alloc(ds2_warp,0x100)
+createthread(ds2_warp)
+ds2_warp:
+sub rsp,48
+mov ecx,%X
+mov rax,%X
+call rax
+add rsp,48
+ret
+]], id &amp; 0xFFFF, f)
+  if not autoAssemble(s) then error("Warp assemble failed") end
+end
+{$asm}
+globalalloc(ds2_data,0x400)
+ds2_data:
+dd #10000
+ds2_data+10:
+dd (float)5
+ds2_data+100:
+dd #60010000 1 0 0
+ds2_data+120:
+dd #4650
+
+[DISABLE]
+{$lua}
+if syntaxcheck then return end
+if DS2 and DS2.loops then for k, _ in pairs(DS2.loops) do DS2.stopLoop(k) end end
+unregisterSymbol("BaseA")
+</AssemblerScript><CheatEntries><CheatEntry><ID>1196</ID><Description>"Table Info"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+showMessage([[Dark Souls II: Scholar of the First Sin - Cheat Table
+
+1. Attach Cheat Engine to DarkSoulsII.exe
+2. Enable "Open" at the top, then load your character
+3. Values show ?? while you are in the main menu - that is normal
+
+Play OFFLINE when changing stats, souls or items: the game can soft-ban you online.
+Structure modelled on the DS3 TGA table (Statistics / Hero / Scripts / Teleport).]])
+DS2.autoOff(memrec)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1100</ID><Description>"Statistics"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1095</ID><Description>"Character"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1084</ID><Description>"Character Name"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>String</VariableType><Length>16</Length><Unicode>1</Unicode><CodePage>0</CodePage><ZeroTerminate>1</ZeroTerminate><Address>BaseA</Address><Offsets><Offset>114</Offset><Offset>A8</Offset></Offsets></CheatEntry><CheatEntry><ID>1085</ID><Description>"Soul Level"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>D0</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1086</ID><Description>"Souls"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>EC</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1087</ID><Description>"Soul Memory"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>F4</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1088</ID><Description>"Soul Memory 2"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>FC</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1089</ID><Description>"Health"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>168</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1090</ID><Description>"Stamina"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>1AC</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1091</ID><Description>"Class (2 = Knight)"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>64</Offset><Offset>C0</Offset><Offset>A8</Offset></Offsets></CheatEntry><CheatEntry><ID>1092</ID><Description>"NG+ Cycle (1 = first playthrough)"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>68</Offset><Offset>C0</Offset><Offset>A8</Offset></Offsets></CheatEntry><CheatEntry><ID>1093</ID><Description>"Total Deaths"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1A4</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1094</ID><Description>"Hollowing Level"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1AC</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1099</ID><Description>"Multiplayer"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1096</ID><Description>"Covenant"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><DropDownList DisplayValueAsItem="1">0:None
+1:Heirs of the Sun
+2:Blue Sentinels
+3:Brotherhood of Blood
+4:Way of Blue
+5:Rat King
+6:Bell Keepers
+7:Dragon Remnants
+8:Company of Champions
+9:Pilgrims of Dark
+</DropDownList><Address>BaseA</Address><Offsets><Offset>1AD</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1097</ID><Description>"Sinner Level"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1D6</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1098</ID><Description>"Sinner Points"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1D7</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1125</ID><Description>"Hero"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1109</ID><Description>"Stats"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1101</ID><Description>"HP"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>168</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1102</ID><Description>"HP Min (death floor)"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>16C</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1103</ID><Description>"HP Max"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>170</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1104</ID><Description>"HP Cap (before hollowing)"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>174</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1105</ID><Description>"Stamina"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>1AC</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1106</ID><Description>"Stamina Min"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>1B0</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1107</ID><Description>"Stamina Max"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>1B4</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1108</ID><Description>"Max Equip Load"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>3C</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1120</ID><Description>"Attributes"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1110</ID><Description>"Soul Level"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>D0</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1111</ID><Description>"Vigor"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>8</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1112</ID><Description>"Endurance"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>A</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1113</ID><Description>"Vitality"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>C</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1114</ID><Description>"Attunement"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>E</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1115</ID><Description>"Strength"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>10</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1116</ID><Description>"Dexterity"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>12</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1117</ID><Description>"Intelligence"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>14</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1118</ID><Description>"Faith"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>16</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1119</ID><Description>"Adaptability"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>18</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1019</ID><Description>"Equipped Gear"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1001</ID><Description>"Right Hand 1"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>880</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1002</ID><Description>"Right Hand 2"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>8A8</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1003</ID><Description>"Right Hand 3"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>8D0</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1004</ID><Description>"Left Hand 1"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>86C</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1005</ID><Description>"Left Hand 2"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>894</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1006</ID><Description>"Left Hand 3"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>8BC</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1007</ID><Description>"Head"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>8E4</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1008</ID><Description>"Chest"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>8F8</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1009</ID><Description>"Arms"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>90C</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1010</ID><Description>"Legs"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>920</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1011</ID><Description>"Ring 1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>95C</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1012</ID><Description>"Ring 2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>970</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1013</ID><Description>"Ring 3"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>984</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1014</ID><Description>"Ring 4"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>998</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1015</ID><Description>"Ammo 1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>9AC</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1016</ID><Description>"Ammo 2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>9C0</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1017</ID><Description>"Ammo 3"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>9D4</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1018</ID><Description>"Ammo 4"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>9E8</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1030</ID><Description>"Equipped Goods"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1020</ID><Description>"Quick Item #1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>9FC</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1021</ID><Description>"Quick Item #2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>A10</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1022</ID><Description>"Quick Item #3"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>A24</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1023</ID><Description>"Quick Item #4"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>A38</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1024</ID><Description>"Quick Item #5"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>A4C</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1025</ID><Description>"Quick Item #6"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>A60</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1026</ID><Description>"Quick Item #7"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>A74</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1027</ID><Description>"Quick Item #8"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>A88</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1028</ID><Description>"Quick Item #9"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>A9C</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1029</ID><Description>"Quick Item #10"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>AB0</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1045</ID><Description>"Equipped Spells"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1031</ID><Description>"Spell #1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>AC4</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1032</ID><Description>"Spell #2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>AD8</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1033</ID><Description>"Spell #3"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>AEC</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1034</ID><Description>"Spell #4"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>B00</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1035</ID><Description>"Spell #5"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>B14</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1036</ID><Description>"Spell #6"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>B28</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1037</ID><Description>"Spell #7"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>B3C</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1038</ID><Description>"Spell #8"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>B50</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1039</ID><Description>"Spell #9"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>B64</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1040</ID><Description>"Spell #10"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>B78</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1041</ID><Description>"Spell #11"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>B8C</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1042</ID><Description>"Spell #12"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>BA0</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1043</ID><Description>"Spell #13"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>BB4</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1044</ID><Description>"Spell #14"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>BC8</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1083</ID><Description>"Covenants"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1046</ID><Description>"Current Covenant"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><DropDownList DisplayValueAsItem="1">0:None
+1:Heirs of the Sun
+2:Blue Sentinels
+3:Brotherhood of Blood
+4:Way of Blue
+5:Rat King
+6:Bell Keepers
+7:Dragon Remnants
+8:Company of Champions
+9:Pilgrims of Dark
+</DropDownList><Address>BaseA</Address><Offsets><Offset>1AD</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1050</ID><Description>"Heirs of the Sun"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1047</ID><Description>"Discovered"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1AF</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1048</ID><Description>"Rank"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1B9</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1049</ID><Description>"Progress"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1C4</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1054</ID><Description>"Blue Sentinels"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1051</ID><Description>"Discovered"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1B0</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1052</ID><Description>"Rank"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1BA</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1053</ID><Description>"Progress"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1C6</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1058</ID><Description>"Brotherhood of Blood"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1055</ID><Description>"Discovered"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1B1</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1056</ID><Description>"Rank"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1BB</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1057</ID><Description>"Progress"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1CB</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1062</ID><Description>"Way of Blue"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1059</ID><Description>"Discovered"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1B2</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1060</ID><Description>"Rank"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1BC</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1061</ID><Description>"Progress"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1CA</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1066</ID><Description>"Rat King"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1063</ID><Description>"Discovered"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1B3</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1064</ID><Description>"Rank"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1BD</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1065</ID><Description>"Progress"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1CC</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1070</ID><Description>"Bell Keepers"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1067</ID><Description>"Discovered"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1B4</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1068</ID><Description>"Rank"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1BE</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1069</ID><Description>"Progress"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1CE</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1074</ID><Description>"Dragon Remnants"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1071</ID><Description>"Discovered"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1B5</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1072</ID><Description>"Rank"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1BF</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1073</ID><Description>"Progress"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1D0</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1078</ID><Description>"Company of Champions"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1075</ID><Description>"Discovered"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1B6</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1076</ID><Description>"Rank"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1C0</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1077</ID><Description>"Progress"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1D2</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1082</ID><Description>"Pilgrims of Dark"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1079</ID><Description>"Discovered"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1B7</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1080</ID><Description>"Rank"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1C1</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1081</ID><Description>"Progress"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>2 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1D4</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1124</ID><Description>"Misc"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1121</ID><Description>"Speed Modifier (1.0 = normal)"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>2A8</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1122</ID><Description>"Hollowing Level"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Byte</VariableType><Address>BaseA</Address><Offsets><Offset>1AC</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1123</ID><Description>"Total Deaths"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>BaseA</Address><Offsets><Offset>1A4</Offset><Offset>490</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1145</ID><Description>"Scripts"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1138</ID><Description>"Build Creation"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1129</ID><Description>"AddSoul"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1126</ID><Description>"Souls to add"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>ds2_data</Address></CheatEntry><CheatEntry><ID>1127</ID><Description>"← Add souls"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  local p = DS2.param()
+  if not p then error("Player not loaded") end
+  local n = readInteger(DS2.data(), true)
+  local function add(o) local v = readInteger(p + o) + n if v &lt; 0 then v = 0 end if v &gt; 999999999 then v = 999999999 end writeInteger(p + o, v) end
+  add(0xEC)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1128</ID><Description>"← Add souls (+ Soul Memory)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  local p = DS2.param()
+  if not p then error("Player not loaded") end
+  local n = readInteger(DS2.data(), true)
+  local function add(o) local v = readInteger(p + o) + n if v &lt; 0 then v = 0 end if v &gt; 999999999 then v = 999999999 end writeInteger(p + o, v) end
+  add(0xEC) add(0xF4) add(0xFC)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1137</ID><Description>"ItemGib"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1130</ID><Description>"How to use"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  showMessage([[Pick the item in "Item (list)", or type its HEX ID into "Item ID (hex)" (0393AE10 = Lifegem).
+Quantity: 1-99. Upgrade: +0..+10 (weapons/armor). Infusion: 0 = none.
+Set the values, then click "&lt;- Spawn Item". Play offline.]])
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1131</ID><Description>"← Spawn Item"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  local d = DS2.data() + 0x100
+  DS2.giveItem(readInteger(d), readInteger(d + 4), readInteger(d + 8), readInteger(d + 0xC), false)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1132</ID><Description>"Item (list)"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><DropDownList DisplayValueAsItem="1">1000000:Dagger [000F4240]
+1010000:Bandit's Knife [000F6950]
+1040000:Mytha's Bent Blade [000FDE80]
+1050000:Shadow Dagger [00100590]
+1060000:Thief Dagger [00102CA0]
+1070000:Broken Thief Sword [001053B0]
+1100000:Parrying Dagger [0010C8E0]
+1110000:Manikin Knife [0010EFF0]
+1130000:Royal Dirk [00113E10]
+1200000:Broken Straight Sword [00124F80]
+1210000:Shortsword [00127690]
+1220000:Longsword [00129DA0]
+1230000:Broadsword [0012C4B0]
+1240000:Foot Soldier Sword [0012EBC0]
+1250000:Puzzling Stone Sword [001312D0]
+1270000:Varangian Sword [001360F0]
+1280000:Blue Flame [00138800]
+1320000:Heide Knight Sword [00142440]
+1330000:Red Rust Sword [00144B50]
+1350000:Black Dragon Sword [00149970]
+1360000:Sun Sword [0014C080]
+1370000:Drakekeeper's Sword [0014E790]
+1400000:Estoc [00155CC0]
+1410000:Mail Breaker [001583D0]
+1420000:Chaos Rapier [0015AAE0]
+1430000:Spider's Silk [0015D1F0]
+1440000:Espada Ropera [0015F900]
+1500000:Rapier [0016E360]
+1520000:Black Scorpion Stinger [00173180]
+1530000:Ricard's Rapier [00175890]
+1600000:Falchion [00186A00]
+1610000:Shotel [00189110]
+1620000:Warped Sword [0018B820]
+1640000:Manikin Sabre [00190640]
+1650000:Scimitar [00192D50]
+1660000:Red Rust Scimitar [00195460]
+1670000:Spider Fang [00197B70]
+1680000:Melu Scimitar [0019A280]
+1690000:Monastery Scimitar [0019C990]
+1700000:Uchigatana [0019F0A0]
+1710000:Washing Pole [001A17B0]
+1720000:Chaos Blade [001A3EC0]
+1730000:Blacksteel Katana [001A65D0]
+1740000:Manslayer [001A8CE0]
+1760000:Darkdrift [001ADB00]
+1770000:Berserker Blade [001B0210]
+1800000:Bastard Sword [001B7740]
+1810000:Flamberge [001B9E50]
+1820000:Claymore [001BC560]
+1850000:Drangleic Sword [001C3A90]
+1860000:Thorned Greatsword [001C61A0]
+1870000:Bluemoon Greatsword [001C88B0]
+1871000:Moonlight Greatsword [001C8C98]
+1880000:Mastodon Greatsword [001CAFC0]
+1900000:Ruler's Sword [001CFDE0]
+1910000:Mirrah Greatsword [001D24F0]
+1911000:Old Mirrah Greatsword [001D28D8]
+1920000:Black Dragon Greatsword [001D4C00]
+1930000:Black Knight Greatsword [001D7310]
+1940000:Royal Greatsword [001D9A20]
+1950000:Old Knight Greatsword [001DC130]
+1960000:Defender Greatsword [001DE840]
+1970000:Watcher Greatsword [001E0F50]
+1980000:Key to the Embedded [001E3660]
+1990000:Drakeblood Greatsword [001E5D70]
+2000000:Hand Axe [001E8480]
+2010000:Battle Axe [001EAB90]
+2020000:Bandit Axe [001ED2A0]
+2030000:Infantry Axe [001EF9B0]
+2070000:Gyrm Axe [001F95F0]
+2080000:Dragonslayer's Crescent Axe [001FBD00]
+2090000:Butcher's Knife [001FE410]
+2100000:Silverblack Sickle [00200B20]
+2200000:Crescent Axe [002191C0]
+2210000:Greataxe [0021B8D0]
+2220000:Bandit Greataxe [0021DFE0]
+2240000:Lion Greataxe [00222E00]
+2250000:Giant Stone Axe [00225510]
+2260000:Gyrm Greataxe [00227C20]
+2290000:Black Dragon Greataxe [0022F150]
+2300000:Black Knight Greataxe [00231860]
+2310000:Drakekeeper's Greataxe [00233F70]
+2400000:Club [00249F00]
+2410000:Mace [0024C610]
+2420000:Morning Star [0024ED20]
+2430000:Reinforced Club [00251430]
+2440000:Craftsman's Hammer [00253B40]
+2470000:Mace of the Insolent [0025B070]
+2500000:Handmaid's Ladle [002625A0]
+2520000:Blacksmith's Hammer [002673C0]
+2530000:Black Dragon Warpick [00269AD0]
+2540000:Aldia Hammer [0026C1E0]
+2560000:Barbed Club [00271000]
+2600000:Large Club [0027AC40]
+2610000:Pickaxe [0027D350]
+2620000:Great Club [0027FA60]
+2630000:Gyrm Great Hammer [00282170]
+2660000:Iron King Hammer [002896A0]
+2670000:Malformed Skull [0028BDB0]
+2680000:Dragon Tooth [0028E4C0]
+2690000:Giant Warrior Club [00290BD0]
+2700000:Malformed Shell [002932E0]
+2710000:Demon's Great Hammer [002959F0]
+2720000:Archdrake Mace [00298100]
+2730000:Old Knight Hammer [0029A810]
+2740000:Drakekeeper's Great Hammer [0029CF20]
+2750000:Sacred Chime Hammer [0029F630]
+2760000:Sanctum Mace [002A1D40]
+2800000:Spear [002AB980]
+2810000:Winged Spear [002AE090]
+2820000:Pike [002B07A0]
+2830000:Partizan [002B2EB0]
+2840000:Stone Soldier Spear [002B55C0]
+2850000:Spitfire Spear [002B7CD0]
+2855000:Yorgh's Spear [002B9058]
+2860000:Silverblack Spear [002BA3E0]
+2870000:Heide Spear [002BCAF0]
+2880000:Pate's Spear [002BF200]
+2890000:Channeler's Trident [002C1910]
+2895000:Gargoyle Bident [002C2C98]
+2896000:Dragonslayer Spear [002C3080]
+2900000:Heide Lance [002C4020]
+2920000:Heide Greatlance [002C8E40]
+2930000:Grand Lance [002CB550]
+2940000:Chariot Lance [002CDC60]
+3000000:Great Scythe [002DC6C0]
+3010000:Great Machete [002DEDD0]
+3020000:Full Moon Sickle [002E14E0]
+3040000:Crescent Sickle [002E6300]
+3050000:Scythe of Nahr Alma [002E8A10]
+3060000:Bone Scythe [002EB120]
+3070000:Scythe of Want [002ED830]
+3200000:Lucerne [0030D400]
+3210000:Scythe [0030FB10]
+3220000:Halberd [00312220]
+3240000:Helix Halberd [00317040]
+3250000:Santier's Spear [00319750]
+3251000:Santier's Spear [00319B38]
+3270000:Mastodon Halberd [0031E570]
+3280000:Blue Knight's Halberd [00320C80]
+3290000:Dragonrider's Halberd [00323390]
+3300000:Black Knight Halberd [00325AA0]
+3310000:Syan's Halberd [003281B0]
+3320000:Roaring Halberd [0032A8C0]
+3330000:Old Knight Halberd [0032CFD0]
+3340000:Old Knight Pike [0032F6E0]
+3350000:Drakekeeper's Warpick [00331DF0]
+3370000:Wrathful Axe [00336C10]
+3410000:Claws [00340850]
+3420000:Malformed Claws [00342F60]
+3430000:Manikin Claws [00345670]
+3440000:Work Hook [00347D80]
+3500000:Caestus [003567E0]
+3510000:Shadow Claws [00358EF0]
+3600000:Whip [0036EE80]
+3610000:Notched Whip [00371590]
+3620000:Bloodied Whip [00373CA0]
+3630000:Spotted Whip [003763B0]
+3660000:Old Whip [0037D8E0]
+3800000:Sorcerer's Staff [0039FBC0]
+3810000:Staff of Amana [003A22D0]
+3820000:Witchtree Branch [003A49E0]
+3830000:Lizard Staff [003A70F0]
+3850000:Olenford's Staff [003ABF10]
+3860000:Archdrake Staff [003AE620]
+3870000:Bat Staff [003B0D30]
+3880000:Bone Staff [003B3440]
+3890000:Staff of Wisdom [003B5B50]
+3900000:Sunset Staff [003B8260]
+4010000:Cleric's Sacred Chime [003D3010]
+4020000:Witchtree Bellvine [003D5720]
+4030000:Priest's Chime [003D7E30]
+4040000:Dragon Chime [003DA540]
+4050000:Chime of Want [003DCC50]
+4060000:Archdrake Chime [003DF360]
+4080000:Idol's Chime [003E4180]
+4090000:Caitha's Chime [003E6890]
+4100000:Protective Chime [003E8FA0]
+4110000:Disc Chime [003EB6B0]
+4150000:Black Witch's Staff [003F52F0]
+4200000:Short Bow [00401640]
+4210000:Long Bow [00403D50]
+4220000:Composite Bow [00406460]
+4230000:Sea Bow [00408B70]
+4240000:Dragonrider Bow [0040B280]
+4270000:Bell Keeper Bow [004127B0]
+4280000:Bow of Want [00414EC0]
+4290000:Hunter's Blackbow [004175D0]
+4400000:Alonne Greatbow [00432380]
+4420000:Dragonslayer Greatbow [004371A0]
+4600000:Light Crossbow [004630C0]
+4610000:Heavy Crossbow [004657D0]
+4630000:Shield Crossbow [0046A5F0]
+4660000:Avelyn [00471B20]
+4670000:Sanctum Crossbow [00474230]
+4680000:Sanctum Repeating Crossbow [00476940]
+5000000:Murakumo [004C4B40]
+5010000:Arced Sword [004C7250]
+5040000:Curved Dragon Greatsword [004CE780]
+5200000:Zweihander [004F5880]
+5210000:Greatsword [004F7F90]
+5220000:Smelter Sword [004FA6A0]
+5230000:Drakewing Ultra Greatsword [004FCDB0]
+5240000:King's Ultra Greatsword [004FF4C0]
+5270000:Pursuer's Ultra Greatsword [005069F0]
+5275000:Drakekeeper's Ultra Greatsword [00507D78]
+5280000:Crypt Blacksword [00509100]
+5285000:Old Knight Ultra Greatsword [0050A488]
+5290000:Black Knight Ultra Greatsword [0050B810]
+5295000:Lost Sinner's Sword [0050CB98]
+5310000:Stone Twinblade [00510630]
+5330000:Dragonrider Twinblade [00515450]
+5340000:Twinblade [00517B60]
+5350000:Red Iron Twinblade [0051A270]
+5360000:Curved Twinblade [0051C980]
+5400000:Pyromancy Flame [005265C0]
+5410000:Dark Pyromancy Flame [00528CD0]
+5500000:Black Flamestone Dagger [0053EC60]
+5510000:Yellow Quartz Longsword [00541370]
+5520000:Bound Hand Axe [00543A80]
+5530000:Homunculus Mace [00546190]
+5540000:Transgressor's Staff [005488A0]
+5600000:Longsword [00557300]
+5610000:Murakumo [00559A10]
+5620000:Blacksteel Katana [0055C120]
+5630000:Rapier [0055E830]
+5640000:Greataxe [00560F40]
+5650000:Great Club [00563650]
+5660000:Caestus [00565D60]
+6100000:Binoculars [005D1420]
+11000000:Buckler [00A7D8C0]
+11005000:Benhart's Parma [00A7EC48]
+11010000:Small Leather Shield [00A7FFD0]
+11020000:Iron Parma [00A826E0]
+11030000:Foot Soldier Shield [00A84DF0]
+11040000:Target Shield [00A87500]
+11050000:Golden Falcon Shield [00A89C10]
+11070000:Manikin Shield [00A8EA30]
+11080000:Llewellyn Shield [00A91140]
+11091000:Crimson Parma [00A93C38]
+11110000:Cleric's Parma [00A98670]
+11120000:Cleric's Small Shield [00A9AD80]
+11130000:Magic Shield [00A9D490]
+11140000:Cursed Bone Shield [00A9FBA0]
+11150000:Sanctum Shield [00AA22B0]
+11160000:Varangian Shield [00AA49C0]
+11185000:Watcher's Shield [00AAAB68]
+11200000:Large Leather Shield [00AAE600]
+11210000:Blue Wooden Shield [00AB0D10]
+11220000:Silver Eagle Kite Shield [00AB3420]
+11230000:Drangleic Shield [00AB5B30]
+11240000:Lion Clan Shield [00AB8240]
+11250000:Archdrake Shield [00ABA950]
+11260000:King's Shield [00ABD060]
+11270000:Mirrah Shield [00ABF770]
+11280000:Old Knight's Shield [00AC1E80]
+11300000:Spirit Tree Shield [00AC6CA0]
+11310000:Golden Wing Shield [00AC93B0]
+11330000:Shield of the Insolent [00ACE1D0]
+11350000:Silverblack Shield [00AD2FF0]
+11360000:Stone Parma [00AD5700]
+11370000:Grand Spirit Tree Shield [00AD7E10]
+11380000:Moon Butterfly Shield [00ADA520]
+11390000:Slumbering Dragon Shield [00ADCC30]
+11395000:Chaos Shield [00ADDFB8]
+11400000:Wooden Shield [00ADF340]
+11420000:Hollow Soldier Shield [00AE4160]
+11430000:Royal Kite Shield [00AE6870]
+11450000:Red Rust Shield [00AEB690]
+11470000:Bell Keeper Shield [00AF04B0]
+11475000:Defender's Shield [00AF1838]
+11480000:Black Dragon Shield [00AF2BC0]
+11485000:Drakekeeper's Shield [00AF3F48]
+11490000:Porcine Shield [00AF52D0]
+11495000:Bone Shield [00AF6658]
+11500000:Twin Dragon Greatshield [00AF79E0]
+11510000:Tower Shield [00AFA0F0]
+11530000:Orma's Greatshield [00AFEF10]
+11540000:Reeve's Greatshield [00B01620]
+11550000:King's Mirror [00B03D30]
+11560000:Dragonrider Greatshield [00B06440]
+11570000:Mastodon Greatshield [00B08B50]
+11590000:Havel's Greatshield [00B0D970]
+11600000:Gyrm Greatshield [00B10080]
+11610000:Pursuer's Greatshield [00B12790]
+11620000:Pate's Shield [00B14EA0]
+11630000:Old Knight Greatshield [00B175B0]
+11640000:Drakekeeper's Greatshield [00B19CC0]
+11650000:Greatshield of Glory [00B1C3D0]
+11700000:Phoenix Parma [00B28720]
+11710000:Sunlight Parma [00B2AE30]
+11720000:Watchdragon Parma [00B2D540]
+11730000:Blossom Kite Shield [00B2FC50]
+11740000:Rebel's Greatshield [00B32360]
+11750000:Wicked Eye Greatshield [00B34A70]
+11800000:Black Flamestone Parma [00B40DC0]
+11810000:Yellow Quartz Shield [00B434D0]
+11820000:Bound Wooden Shield [00B45BE0]
+11830000:Homunculus Wooden Shield [00B482F0]
+11840000:Transgressor's Leather Shield [00B4AA00]
+21010100:Pate's Helm [014096B4]
+21010101:Pate's Armor [014096B5]
+21010102:Pate's Gloves [014096B6]
+21010103:Pate's Trousers [014096B7]
+21020100:Thief Mask [0140BDC4]
+21020101:Black Leather Armor [0140BDC5]
+21020102:Black Leather Gloves [0140BDC6]
+21020103:Black Leather Boots [0140BDC7]
+21030100:Wanderer Hood [0140E4D4]
+21030101:Wanderer Coat [0140E4D5]
+21030102:Wanderer Manchettes [0140E4D6]
+21030103:Wanderer Boots [0140E4D7]
+21040100:Hunter's Hat [01410BE4]
+21040101:Leather Armor [01410BE5]
+21040102:Leather Gloves [01410BE6]
+21040103:Leather Boots [01410BE7]
+21041100:Hunter's Hat [01410FCC]
+21050100:Knight Helm [014132F4]
+21050101:Knight Armor [014132F5]
+21050102:Knight Gauntlets [014132F6]
+21050103:Knight Leggings [014132F7]
+21060100:Elite Knight Helm [01415A04]
+21060101:Elite Knight Armor [01415A05]
+21060102:Elite Knight Gloves [01415A06]
+21060103:Elite Knight Leggings [01415A07]
+21070100:Tattered Cloth Hood [01418114]
+21070101:Tattered Cloth Robe [01418115]
+21070102:Tattered Cloth Manchettes [01418116]
+21070103:Heavy Boots [01418117]
+21080100:Brigand Hood [0141A824]
+21080101:Brigand Armor [0141A825]
+21080102:Brigand Gauntlets [0141A826]
+21080103:Brigand Trousers [0141A827]
+21100100:Imported Hood [0141F644]
+21100101:Imported Tunic [0141F645]
+21100102:Imported Manchettes [0141F646]
+21100103:Imported Trousers [0141F647]
+21140100:Traveling Merchant Hat [01429284]
+21140101:Traveling Merchant Coat [01429285]
+21140102:Traveling Merchant Gloves [01429286]
+21140103:Traveling Merchant Boots [01429287]
+21160100:Havel's Helm [0142E0A4]
+21160101:Havel's Armor [0142E0A5]
+21160102:Havel's Gauntlets [0142E0A6]
+21160103:Havel's Leggings [0142E0A7]
+21210100:Jester's Cap [0143A3F4]
+21210101:Jester's Robes [0143A3F5]
+21210102:Jester's Gloves [0143A3F6]
+21210103:Jester's Tights [0143A3F7]
+21230100:Moon Hat [0143F214]
+21230101:Astrologist's Robe [0143F215]
+21230102:Astrologist's Gauntlets [0143F216]
+21230103:Astrologist's Bottoms [0143F217]
+21320100:Faraam Helm [014551A4]
+21320101:Faraam Armor [014551A5]
+21320102:Faraam Gauntlets [014551A6]
+21320103:Faraam Boots [014551A7]
+21330100:Black Dragon Helm [014578B4]
+21330101:Black Dragon Armor [014578B5]
+21330102:Black Dragon Gauntlets [014578B6]
+21330103:Black Dragon Leggings [014578B7]
+21340100:Xanthous Crown [01459FC4]
+21340101:Xanthous Overcoat [01459FC5]
+21340102:Xanthous Gloves [01459FC6]
+21340103:Xanthous Waistcloth [01459FC7]
+21350100:Mask of Judgment [0145C6D4]
+21350101:Robe of Judgment [0145C6D5]
+21350102:Manchettes of Judgment [0145C6D6]
+21350103:Tights of Judgment [0145C6D7]
+21360100:Helm of Aurous [0145EDE4]
+21360101:Armor of Aurous [0145EDE5]
+21360102:Gauntlets of Aurous [0145EDE6]
+21360103:Leggings of Aurous [0145EDE7]
+21361100:Helm of Aurous [0145F1CC]
+21361101:Armor of Aurous [0145F1CD]
+21361102:Gauntlets of Aurous [0145F1CE]
+21361103:Leggings of Aurous [0145F1CF]
+21370100:Monastery Headcloth [014614F4]
+21370101:Monastery Longshirt [014614F5]
+21370102:Monastery Long Gloves [014614F6]
+21370103:Monastery Skirt [014614F7]
+21390100:Dingy Hood [01466314]
+21390101:Dingy Robe [01466315]
+21390102:Dingy Cuffs [01466316]
+21390103:Blood-Stained Skirt [01466317]
+21430100:Durgo's Hat [0146FF54]
+21440102:Engraved Gauntlets [01472666]
+21450101:Barrel [01474D75]
+21460103:Flying Feline Boots [01477487]
+21470100:Moon Butterfly Hat [01479B94]
+21470101:Moon Butterfly Wings [01479B95]
+21470102:Moon Butterfly Cuffs [01479B96]
+21470103:Moon Butterfly Skirt [01479B97]
+21480100:Catarina Helm [0147C2A4]
+21480101:Catarina Armor [0147C2A5]
+21480102:Catarina Gauntlets [0147C2A6]
+21480103:Catarina Leggings [0147C2A7]
+21490100:Alva Helm [0147E9B4]
+21490101:Alva Armor [0147E9B5]
+21490102:Alva Gauntlets [0147E9B6]
+21490103:Alva Leggings [0147E9B7]
+21500100:Black Witch Veil [014810C4]
+21500101:Black Witch Robe [014810C5]
+21500102:Black Witch Gloves [014810C6]
+21500103:Black Witch Trousers [014810C7]
+21501100:Black Witch Hat [014814AC]
+21502100:Black Witch Domino Mask [01481894]
+21600100:Drakeblood Helm [01499764]
+21600101:Drakeblood Armor [01499765]
+21600102:Drakeblood Gauntlets [01499766]
+21600103:Drakeblood Leggings [01499767]
+21650100:Crown of the Sunken King [014A5AB4]
+21690103:Flower Skirt [014AF6F7]
+22020100:Hollow Soldier Helm [01500004]
+22020101:Hollow Soldier Armor [01500005]
+22020102:Hollow Soldier Gauntlets [01500006]
+22020103:Hollow Soldier Leggings [01500007]
+22021100:Royal Soldier Helm [015003EC]
+22021101:Royal Soldier Armor [015003ED]
+22021102:Royal Soldier Gauntlets [015003EE]
+22021103:Royal Soldier Leggings [015003EF]
+22030100:Hollow Infantry Helm [01502714]
+22030101:Hollow Infantry Armor [01502715]
+22030102:Hollow Infantry Gloves [01502716]
+22030103:Hollow Infantry Boots [01502717]
+22031100:Infantry Helm [01502AFC]
+22031101:Infantry Armor [01502AFD]
+22031102:Infantry Gloves [01502AFE]
+22031103:Infantry Boots [01502AFF]
+22060100:White Priest Headpiece [01509C44]
+22060101:White Priest Robe [01509C45]
+22060102:White Priest Gloves [01509C46]
+22060103:White Priest Skirt [01509C47]
+22062100:Priestess Headpiece [0150A414]
+22062101:Priestess Robe [0150A415]
+22062102:Priestess Gloves [0150A416]
+22062103:Priestess Skirt [0150A417]
+22080100:Rogue Hood [0150EA64]
+22080101:Rogue Armor [0150EA65]
+22080102:Rogue Gauntlets [0150EA66]
+22080103:Rogue Leggings [0150EA67]
+22110100:Spiked Bandit Helm [01515F94]
+22110101:Bandit Armor [01515F95]
+22110102:Bandit Gauntlets [01515F96]
+22110103:Bandit Boots [01515F97]
+22130100:Varangian Helm [0151ADB4]
+22130101:Varangian Armor [0151ADB5]
+22130102:Varangian Cuffs [0151ADB6]
+22130103:Varangian Leggings [0151ADB7]
+22180100:Black Hollow Mage Hood [01527104]
+22180101:Black Hollow Mage Robe [01527105]
+22182100:White Hollow Mage Hood [015278D4]
+22182101:White Hollow Mage Robe [015278D5]
+22190101:Lion Mage Robe [01529815]
+22190102:Lion Mage Cuffs [01529816]
+22190103:Lion Mage Skirt [01529817]
+22220100:Steel Helm [01530D44]
+22220101:Steel Armor [01530D45]
+22220102:Steel Gauntlets [01530D46]
+22220103:Steel Leggings [01530D47]
+22230100:Shadow Mask [01533454]
+22230101:Shadow Top [01533455]
+22230102:Shadow Gauntlets [01533456]
+22230103:Shadow Leggings [01533457]
+22240100:Manikin Mask [01535B64]
+22240101:Manikin Top [01535B65]
+22240102:Manikin Gloves [01535B66]
+22240103:Manikin Boots [01535B67]
+22270100:Prisoner's Hood [0153D094]
+22270101:Prisoner's Tatters [0153D095]
+22270102:Prisoner's Gloves [0153D096]
+22270103:Prisoner's Waistcloth [0153D097]
+22271100:Prisoner's Hood [0153D47C]
+22271101:Prisoner's Tatters [0153D47D]
+22310100:Archdrake Helm [01546CD4]
+22310101:Archdrake Robes [01546CD5]
+22310102:Archdrake Gloves [01546CD6]
+22310103:Archdrake Boots [01546CD7]
+22340100:Gyrm Helm [0154E204]
+22340101:Gyrm Armor [0154E205]
+22340102:Gyrm Gloves [0154E206]
+22340103:Gyrm Boots [0154E207]
+22350100:Gyrm Warrior Helm [01550914]
+22350101:Gyrm Warrior Armor [01550915]
+22350102:Gyrm Warrior Gloves [01550916]
+22350103:Gyrm Warrior Boots [01550917]
+22351100:Gyrm Warrior Greathelm [01550CFC]
+22360100:Dark Mask [01553024]
+22360101:Dark Armor [01553025]
+22360102:Dark Gauntlets [01553026]
+22360103:Dark Leggings [01553027]
+22370100:Warlock Mask [01555734]
+22460100:Tseldora Cap [0156B6C4]
+22460101:Tseldora Robe [0156B6C5]
+22460102:Tseldora Manchettes [0156B6C6]
+22460103:Tseldora Trousers [0156B6C7]
+22480100:Peasant Hat [015704E4]
+22480101:Peasant Attire [015704E5]
+22480102:Peasant Long Gloves [015704E6]
+22480103:Peasant Trousers [015704E7]
+22510100:Ironclad Helm [01577A14]
+22510101:Ironclad Armor [01577A15]
+22510102:Ironclad Gauntlets [01577A16]
+22510103:Ironclad Leggings [01577A17]
+22512100:Old Ironclad Helm [015781E4]
+22512101:Old Ironclad Armor [015781E5]
+22512102:Old Ironclad Gauntlets [015781E6]
+22512103:Old Ironclad Leggings [015781E7]
+22520100:Royal Swordsman Helm [0157A124]
+22520101:Royal Swordsman Armor [0157A125]
+22520102:Royal Swordsman Gloves [0157A126]
+22520103:Royal Swordsman Leggings [0157A127]
+22530100:Syan's Helm [0157C834]
+22530101:Syan's Armor [0157C835]
+22530102:Syan's Gauntlets [0157C836]
+22530103:Syan's Leggings [0157C837]
+22540100:Bone Crown [0157EF44]
+22540101:Bone King Robe [0157EF45]
+22540102:Bone King Cuffs [0157EF46]
+22540103:Bone King Skirt [0157EF47]
+23010100:Heide Knight Greathelm [015F1B34]
+23010101:Heide Knight Chainmail [015F1B35]
+23010102:Heide Knight Gauntlets [015F1B36]
+23010103:Heide Knight Leggings [015F1B37]
+23011100:Heide Knight Iron Mask [015F1F1C]
+23040101:Singer's Dress [015F9065]
+23041101:Singer's Dress [015F944D]
+23042101:Singer's Dress [015F9835]
+23050100:Smelter Demon Helm [015FB774]
+23050101:Smelter Demon Armor [015FB775]
+23050102:Smelter Demon Gauntlets [015FB776]
+23050103:Smelter Demon Leggings [015FB777]
+23060100:Alonne Captain Helm [015FDE84]
+23060101:Alonne Captain Armor [015FDE85]
+23061100:Alonne Knight Helm [015FE26C]
+23061101:Alonne Knight Armor [015FE26D]
+23061102:Alonne Knight Gauntlets [015FE26E]
+23061103:Alonne Knight Leggings [015FE26F]
+23070100:Vengarl's Helm [01600594]
+23070101:Vengarl's Armor [01600595]
+23070102:Vengarl's Gloves [01600596]
+23070103:Vengarl's Boots [01600597]
+23080101:Lion Warrior Cape [01602CA5]
+23080102:Lion Warrior Cuffs [01602CA6]
+23080103:Lion Warrior Skirt [01602CA7]
+23081100:Lion Warrior Helm [0160308C]
+23081101:Red Lion Warrior Cape [0160308D]
+23120100:Grave Warden Mask [0160C8E4]
+23120101:Grave Warden Top [0160C8E5]
+23120102:Grave Warden Cuffs [0160C8E6]
+23120103:Grave Warden Bottoms [0160C8E7]
+23130100:Falconer Helm [0160EFF4]
+23130101:Falconer Armor [0160EFF5]
+23130102:Falconer Gloves [0160EFF6]
+23130103:Falconer Boots [0160EFF7]
+23140100:Rusted Mastodon Helm [01611704]
+23140101:Rusted Mastodon Armor [01611705]
+23140102:Rusted Mastodon Gauntlets [01611706]
+23140103:Rusted Mastodon Leggings [01611707]
+23150100:Mastodon Helm [01613E14]
+23150101:Mastodon Armor [01613E15]
+23150102:Mastodon Gauntlets [01613E16]
+23150103:Mastodon Leggings [01613E17]
+23160100:Desert Sorceress Hood [01616524]
+23160101:Desert Sorceress Top [01616525]
+23160102:Desert Sorceress Gloves [01616526]
+23160103:Desert Sorceress Skirt [01616527]
+23170100:Dragon Acolyte Mask [01618C34]
+23170101:Dragon Acolyte Robe [01618C35]
+23170102:Dragon Acolyte Gloves [01618C36]
+23170103:Dragon Acolyte Boots [01618C37]
+23171100:Dragon Sage Hood [0161901C]
+23250100:Ruin Helm [0162C4B4]
+23250101:Ruin Armor [0162C4B5]
+23250102:Ruin Gauntlets [0162C4B6]
+23250103:Ruin Leggings [0162C4B7]
+23300100:Old Knight Helm [01638804]
+23300101:Old Knight Armor [01638805]
+23300102:Old Knight Gauntlets [01638806]
+23300103:Old Knight Leggings [01638807]
+23310100:Drakekeeper Helm [0163AF14]
+23310101:Drakekeeper Armor [0163AF15]
+23310102:Drakekeeper Gauntlets [0163AF16]
+23310103:Drakekeeper Boots [0163AF17]
+23320100:Throne Defender Helm [0163D624]
+23320101:Throne Defender Armor [0163D625]
+23320102:Throne Defender Gauntlets [0163D626]
+23320103:Throne Defender Leggings [0163D627]
+23330100:Velstadt's Helm [0163FD34]
+23330101:Velstadt's Armor [0163FD35]
+23330102:Velstadt's Gauntlets [0163FD36]
+23330103:Velstadt's Leggings [0163FD37]
+23340100:Throne Watcher Helm [01642444]
+23340101:Throne Watcher Armor [01642445]
+23340102:Throne Watcher Gauntlets [01642446]
+23340103:Throne Watcher Leggings [01642447]
+25040100:Looking Glass Mask [017E14E4]
+25040101:Looking Glass Armor [017E14E5]
+25040102:Looking Glass Gauntlets [017E14E6]
+25040103:Looking Glass Leggings [017E14E7]
+25060101:Agdayne's Black Robe [017E6305]
+25060102:Agdayne's Cuffs [017E6306]
+25060103:Agdayne's Kilt [017E6307]
+25090100:Leydia Black Hood [017ED834]
+25090101:Leydia Black Robe [017ED835]
+25100100:Insolent Helm [017EFF44]
+25100101:Insolent Armor [017EFF45]
+25100102:Insolent Gloves [017EFF46]
+25100103:Insolent Boots [017EFF47]
+25110100:Imperious Helm [017F2654]
+25110101:Imperious Armor [017F2655]
+25110102:Imperious Gloves [017F2656]
+25110103:Imperious Leggings [017F2657]
+25120100:Leydia White Hood [017F4D64]
+25120101:Leydia White Robe [017F4D65]
+25120102:Leydia Gauntlets [017F4D66]
+25130100:King's Crown [017F7474]
+25130101:King's Armor [017F7475]
+25130102:King's Gauntlets [017F7476]
+25130103:King's Leggings [017F7477]
+26100100:Dragonrider Helm [018E4184]
+26100101:Dragonrider Armor [018E4185]
+26100102:Dragonrider Gauntlets [018E4186]
+26100103:Dragonrider Leggings [018E4187]
+26180100:Executioner Helm [018F7A04]
+26180101:Executioner Armor [018F7A05]
+26180102:Executioner Gauntlets [018F7A06]
+26180103:Executioner Leggings [018F7A07]
+26260100:Penal Mask [0190B284]
+26260101:Penal Straightjacket [0190B285]
+26260102:Penal Handcuffs [0190B286]
+26260103:Penal Skirt [0190B287]
+26650100:Sanctum Knight Helm [0196A5F4]
+26650101:Sanctum Knight Armor [0196A5F5]
+26650102:Sanctum Knight Gauntlets [0196A5F6]
+26650103:Sanctum Knight Leggings [0196A5F7]
+26660102:Sanctum Soldier Gauntlet [0196CD06]
+26700100:Sanctum Priestess Tiara [01976944]
+27210101:Llewellyn Armor [019F3175]
+27210102:Llewellyn Gloves [019F3176]
+27210103:Llewellyn Shoes [019F3177]
+27240100:Drangleic Helm [019FA6A4]
+27240101:Drangleic Mail [019FA6A5]
+27240102:Drangleic Gauntlets [019FA6A6]
+27240103:Drangleic Leggings [019FA6A7]
+27420100:Creighton's Steel Mask [01A265C4]
+27420101:Creighton's Chainmail [01A265C5]
+27420102:Creighton's Chain Gloves [01A265C6]
+27420103:Creighton's Chain Leggings [01A265C7]
+27430100:Benhart's Knight Helm [01A28CD4]
+27430101:Benhart's Armor [01A28CD5]
+27430102:Benhart's Gauntlets [01A28CD6]
+27430103:Benhart's Boots [01A28CD7]
+27440100:Standard Helm [01A2B3E4]
+27440101:Hard Leather Armor [01A2B3E5]
+27440102:Hard Leather Gauntlets [01A2B3E6]
+27440103:Hard Leather Boots [01A2B3E7]
+27510100:Cale's Helm [01A3C554]
+27510101:Cale's Leather Armor [01A3C555]
+27510103:Cale's Shoes [01A3C557]
+27520100:Lucatiel's Mask [01A3EC64]
+27520101:Lucatiel's Vest [01A3EC65]
+27520102:Lucatiel's Gloves [01A3EC66]
+27520103:Lucatiel's Trousers [01A3EC67]
+27530100:Bell Keeper Helmet [01A41374]
+27530101:Bell Keeper Bellyband [01A41375]
+27530102:Bell Keeper Cuffs [01A41376]
+27530103:Bell Keeper Trousers [01A41377]
+27550100:Mad Warrior Mask [01A46194]
+27550101:Mad Warrior Armor [01A46195]
+27550102:Mad Warrior Gauntlets [01A46196]
+27550103:Mad Warrior Leggings [01A46197]
+27630101:Rosabeth's Dress [01A59A15]
+27680100:Black Hood [01A65D64]
+27680101:Black Robes [01A65D65]
+27680102:Black Gloves [01A65D66]
+27680103:Black Boots [01A65D67]
+27690100:Saint's Hood [01A68474]
+27690101:Saint's Dress [01A68475]
+27690102:Saint's Long Gloves [01A68476]
+27690103:Saint's Trousers [01A68477]
+27700100:Hexer's Hood [01A6AB84]
+27700101:Hexer's Robes [01A6AB85]
+27700102:Hexer's Gloves [01A6AB86]
+27700103:Hexer's Boots [01A6AB87]
+27710100:Chaos Hood [01A6D294]
+27710101:Chaos Robe [01A6D295]
+27710102:Chaos Gloves [01A6D296]
+27710103:Chaos Boots [01A6D297]
+27830100:Nahr Alma Hood [01A8A754]
+27830101:Nahr Alma Robes [01A8A755]
+27950100:Targray's Helm [01AA7C14]
+27950101:Targray's Armor [01AA7C15]
+27950102:Targray's Manifers [01AA7C16]
+27950103:Targray's Leggings [01AA7C17]
+31010000:Soul Arrow [01D92CD0]
+31020000:Great Soul Arrow [01D953E0]
+31030000:Heavy Soul Arrow [01D97AF0]
+31040000:Great Heavy Soul Arrow [01D9A200]
+31050000:Homing Soul Arrow [01D9C910]
+31060000:Heavy Homing Soul Arrow [01D9F020]
+31070000:Homing Soulmass [01DA1730]
+31080000:Homing Crystal Soulmass [01DA3E40]
+31090000:Soul Spear [01DA6550]
+31100000:Crystal Soul Spear [01DA8C60]
+31110000:Shockwave [01DAB370]
+31120000:Soul Spear Barrage [01DADA80]
+31130000:Soul Shower [01DB0190]
+31140000:Soul Greatsword [01DB28A0]
+31150000:Soul Vortex [01DB4FB0]
+31160000:Soul Bolt [01DB76C0]
+31170000:Soul Geyser [01DB9DD0]
+31180000:Magic Weapon [01DBC4E0]
+31190000:Great Magic Weapon [01DBEBF0]
+31200000:Crystal Magic Weapon [01DC1300]
+31210000:Strong Magic Shield [01DC3A10]
+31220000:Yearn [01DC6120]
+31230000:Hush [01DC8830]
+31240000:Fall Control [01DCAF40]
+31250000:Hidden Weapon [01DCD650]
+31260000:Repair [01DCFD60]
+31270000:Cast Light [01DD2470]
+31280000:Chameleon [01DD4B80]
+31290000:Unleash Magic [01DD7290]
+31310000:Focus Souls [01DDC0B0]
+32010000:Heal [01E86F10]
+32020000:Med Heal [01E89620]
+32030000:Great Heal Excerpt [01E8BD30]
+32040000:Great Heal [01E8E440]
+32050000:Soothing Sunlight [01E90B50]
+32060000:Replenishment [01E93260]
+32070000:Resplendent Life [01E95970]
+32080000:Bountiful Sunlight [01E98080]
+32090000:Caressing Prayer [01E9A790]
+32100000:Force [01E9CEA0]
+32110000:Wrath of the Gods [01E9F5B0]
+32120000:Emit Force [01EA1CC0]
+32130000:Heavenly Thunder [01EA43D0]
+32140000:Lightning Spear [01EA6AE0]
+32150000:Great Lightning Spear [01EA91F0]
+32160000:Sunlight Spear [01EAB900]
+32170000:Soul Appease [01EAE010]
+32180000:Blinding Bolt [01EB0720]
+32190000:Magic Barrier [01EB2E30]
+32200000:Great Magic Barrier [01EB5540]
+32210000:Homeward [01EB7C50]
+32220000:Guidance [01EBA360]
+32230000:Sacred Oath [01EBCA70]
+32240000:Unveil [01EBF180]
+32250000:Perseverance [01EC1890]
+32260000:Sunlight Blade [01EC3FA0]
+32300000:Denial [01ECDBE0]
+33010000:Fireball [01F7B150]
+33020000:Fire Orb [01F7D860]
+33030000:Great Fireball [01F7FF70]
+33040000:Great Chaos Fireball [01F82680]
+33050000:Firestorm [01F84D90]
+33060000:Fire Tempest [01F874A0]
+33070000:Chaos Storm [01F89BB0]
+33080000:Combustion [01F8C2C0]
+33090000:Great Combustion [01F8E9D0]
+33100000:Fire Whip [01F910E0]
+33110000:Poison Mist [01F937F0]
+33120000:Toxic Mist [01F95F00]
+33130000:Acid Surge [01F98610]
+33140000:Lingering Flame [01F9AD20]
+33150000:Flame Swathe [01F9D430]
+33160000:Forbidden Sun [01F9FB40]
+33170000:Flame Weapon [01FA2250]
+33180000:Flash Sweat [01FA4960]
+33190000:Iron Flesh [01FA7070]
+33200000:Warmth [01FA9780]
+33210000:Immolation [01FABE90]
+34010000:Dark Orb [0206F390]
+34020000:Dark Hail [02071AA0]
+34030000:Dark Fog [020741B0]
+34040000:Affinity [020768C0]
+34050000:Dead Again [02078FD0]
+34060000:Dark Weapon [0207B6E0]
+34070000:Whisper of Despair [0207DDF0]
+34080000:Repel [02080500]
+34090000:Twisted Barricade [02082C10]
+34100000:Numbness [02085320]
+34300000:Dark Greatsword [020B6060]
+35010000:Scraps of Life [021635D0]
+35020000:Darkstorm [02165CE0]
+35030000:Resonant Soul [021683F0]
+35040000:Great Resonant Soul [0216AB00]
+35050000:Climax [0216D210]
+35060000:Resonant Flesh [0216F920]
+35070000:Resonant Weapon [02172030]
+35080000:Lifedrain Patch [02174740]
+35090000:Profound Still [02176E50]
+35300000:Promised Walk of Peace [021AA2A0]
+40010000:Life Ring [02628110]
+40010001:Life Ring+1 [02628111]
+40010002:Life Ring+2 [02628112]
+40020000:Chloranthy Ring [0262A820]
+40020001:Chloranthy Ring+1 [0262A821]
+40020002:Chloranthy Ring+2 [0262A822]
+40030000:Royal Soldier's Ring [0262CF30]
+40030001:Royal Soldier's Ring+1 [0262CF31]
+40030002:Royal Soldier's Ring+2 [0262CF32]
+40040000:First Dragon Ring [0262F640]
+40040001:Second Dragon Ring [0262F641]
+40040002:Third Dragon Ring [0262F642]
+40050000:Ring of Steel Protection [02631D50]
+40050001:Ring of Steel Protection+1 [02631D51]
+40050002:Ring of Steel Protection+2 [02631D52]
+40060000:Spell Quartz Ring [02634460]
+40060001:Spell Quartz Ring+1 [02634461]
+40060002:Spell Quartz Ring+2 [02634462]
+40070000:Flame Quartz Ring [02636B70]
+40070001:Flame Quartz Ring+1 [02636B71]
+40070002:Flame Quartz Ring+2 [02636B72]
+40070003:Flame Quartz Ring+3 [02636B73]
+40080000:Thunder Quartz Ring [02639280]
+40080001:Thunder Quartz Ring+1 [02639281]
+40080002:Thunder Quartz Ring+2 [02639282]
+40080003:Thunder Quartz Ring+3 [02639283]
+40090000:Dark Quartz Ring [0263B990]
+40090001:Dark Quartz Ring+1 [0263B991]
+40090002:Dark Quartz Ring+2 [0263B992]
+40090003:Dark Quartz Ring+3 [0263B993]
+40100000:Poisonbite Ring [0263E0A0]
+40100001:Poisonbite Ring+1 [0263E0A1]
+40110000:Bloodbite Ring [026407B0]
+40110001:Bloodbite Ring+1 [026407B1]
+40120000:Bracing Knuckle Ring [02642EC0]
+40120001:Bracing Knuckle Ring+1 [02642EC1]
+40120002:Bracing Knuckle Ring+2 [02642EC2]
+40130000:Cursebite Ring [026455D0]
+40135000:Ash Knuckle Ring [02646958]
+40140000:Dispelling Ring [02647CE0]
+40150000:Ring of Resistance [0264A3F0]
+40160000:Ring of Blades [0264CB00]
+40160001:Ring of Blades+1 [0264CB01]
+40160002:Ring of Blades+2 [0264CB02]
+40210000:Ring of Knowledge [02658E50]
+40220000:Ring of Prayer [0265B560]
+40230000:Stone Ring [0265DC70]
+40260000:Red Tearstone Ring [026651A0]
+40280000:Blue Tearstone Ring [02669FC0]
+40290000:Ring of Giants [0266C6D0]
+40290001:Ring of Giants+1 [0266C6D1]
+40290002:Ring of Giants+2 [0266C6D2]
+40295000:Old Leo Ring [0266DA58]
+40300000:Ring of Soul Protection [0266EDE0]
+40310000:Ring of Life Protection [026714F0]
+40320000:Lingering Dragoncrest Ring [02673C00]
+40320001:Lingering Dragoncrest Ring+1 [02673C01]
+40320002:Lingering Dragoncrest Ring+2 [02673C02]
+40330000:Clear Bluestone Ring [02676310]
+40330001:Clear Bluestone Ring+1 [02676311]
+40330002:Clear Bluestone Ring+2 [02676312]
+40340000:Northern Ritual Band [02678A20]
+40340001:Northern Ritual Band+1 [02678A21]
+40340002:Northern Ritual Band+2 [02678A22]
+40350000:Southern Ritual Band [0267B130]
+40350001:Southern Ritual Band+1 [0267B131]
+40350002:Southern Ritual Band+2 [0267B132]
+40360000:Covetous Gold Serpent Ring [0267D840]
+40360001:Covetous Gold Serpent Ring+1 [0267D841]
+40360002:Covetous Gold Serpent Ring+2 [0267D842]
+40370000:Covetous Silver Serpent Ring [0267FF50]
+40370001:Covetous Silver Serpent Ring+1 [0267FF51]
+40370002:Covetous Silver Serpent Ring+2 [0267FF52]
+40390000:Ring of the Evil Eye [02684D70]
+40390001:Ring of the Evil Eye+1 [02684D71]
+40390002:Ring of the Evil Eye+2 [02684D72]
+40400000:Ring of Restoration [02687480]
+40410000:Ring of Binding [02689B90]
+40420000:Silvercat Ring [0268C2A0]
+40430000:Redeye Ring [0268E9B0]
+40440000:Gower's Ring of Protection [026910C0]
+40450000:Name-engraved Ring [026937D0]
+40460000:Slumbering Dragoncrest Ring [02695EE0]
+40470000:Hawk Ring [026985F0]
+40480000:Old Sun Ring [0269AD00]
+40500000:Illusory Ring of a Conqueror [0269FB20]
+40510000:King's Ring [026A2230]
+40520000:Ring of the Dead [026A4940]
+40530000:Ring of Thorns [026A7050]
+40530001:Ring of Thorns+1 [026A7051]
+40530002:Ring of Thorns+2 [026A7052]
+40540000:Delicate String [026A9760]
+40550000:White Ring [026ABE70]
+40560000:Illusory Ring of the Vengeful [026AE580]
+40570000:Illusory Ring of the Guilty [026B0C90]
+40610000:Ring of Whispers [026BA8D0]
+40620000:Illusory Ring of the Exalted [026BCFE0]
+40700000:Crest of the Rat [026D0860]
+40710000:Bell Keeper's Seal [026D2F70]
+40720000:Guardian's Seal [026D5680]
+40730000:Crest of Blood [026D7D90]
+40740000:Blue Seal [026DA4A0]
+40750000:Abyss Seal [026DCBB0]
+40760000:Vanquisher's Seal [026DF2C0]
+40770000:Sun Seal [026E19D0]
+40780000:Ancient Dragon Seal [026E40E0]
+41050000:Lightning Clutch Ring [02725F90]
+41100000:Flynn's Ring [027322E0]
+41130000:Yorgh's Ring [02739810]
+50600000:Soldier Key [03041840]
+50610000:Key to King's Passage [03043F50]
+50640000:Weapon Smithbox [0304B480]
+50650000:Armor Smithbox [0304DB90]
+50800000:Bastille Key [03072580]
+50810000:Iron Key [03074C90]
+50820000:Forgotten Key [030773A0]
+50830000:Brightstone Key [03079AB0]
+50840000:Antiquated Key [0307C1C0]
+50850000:Fang Key [0307E8D0]
+50860000:House Key [03080FE0]
+50870000:Lenigrast's Key [030836F0]
+50880000:Smooth &amp; Silky Stone [03085E00]
+50885000:Small Smooth &amp; Silky Stone [03087188]
+50890000:Rotunda Lockstone [03088510]
+50900000:Giant's Kinship [0308AC20]
+50910000:Ashen Mist Heart [0308D330]
+50920000:Soul of a Giant [0308FA40]
+50930000:Tseldora Den Key [03092150]
+50940000:Champion's Tablet [03094860]
+50950000:Ladder Miniature [03096F70]
+50960000:Soul Vessel [03099680]
+50970000:Undead Lockaway Key [0309BD90]
+50990000:Dull Ember [030A0BB0]
+51000000:Crushed Eye Orb [030A32C0]
+51010000:Simpleton's Spice [030A59D0]
+51020000:Skeptic's Spice [030A80E0]
+51030000:Aldia Key [030AA7F0]
+52000000:Dragon Talon [03197500]
+52300000:Eternal Sanctum Key [031E08E0]
+52650000:Dragon Stone [03236010]
+60010000:Lifegem [0393AE10]
+60020000:Radiant Lifegem [0393D520]
+60030000:Old Radiant Lifegem [0393FC30]
+60035000:Elizabeth Mushroom [03940FB8]
+60036000:Dried Root [039413A0]
+60040000:Amber Herb [03942340]
+60050000:Twilight Herb [03944A50]
+60060000:Wilted Dusk Herb [03947160]
+60070000:Poison Moss [03949870]
+60090000:Monastery Charm [0394E690]
+60100000:Dragon Charm [03950DA0]
+60105000:Divine Blessing [03952128]
+60110000:Rouge Water [039534B0]
+60120000:Crimson Water [03955BC0]
+60151000:Human Effigy [0395D4D8]
+60155000:Estus Flask [0395E478]
+60156000:Estus Flask [0395E860]
+60160000:Small Blue Burr [0395F800]
+60170000:Small Yellow Burr [03961F10]
+60180000:Small Orange Burr [03964620]
+60190000:Dark Troches [03966D30]
+60200000:Common Fruit [03969440]
+60210000:Red Leech Troches [0396BB50]
+60220000:Yellow Sea Troches [0396E260]
+60230000:Triclops Snake Troches [03970970]
+60235000:Old Growth Balm [03971CF8]
+60236000:Vine Balm [039720E0]
+60237000:Blackweed Balm [039724C8]
+60238000:Goldenfruit Balm [039728B0]
+60239000:Brightbug [03972C98]
+60240000:Aromatic Ooze [03973080]
+60245000:Pungent Ooze [03974408]
+60250000:Gold Pine Resin [03975790]
+60260000:Charcoal Pine Resin [03977EA0]
+60270000:Dark Pine Resin [0397A5B0]
+60280000:Rotten Pine Resin [0397CCC0]
+60290000:Bleeding Serum [0397F3D0]
+60310000:Green Blossom [039841F0]
+60320000:Rusted Coin [03986900]
+60330000:Rhoy's Stone [03989010]
+60340000:Rhoy's Stone of Knowledge [0398B720]
+60350000:Homeward Bone [0398DE30]
+60355000:Aged Feather [0398F1B8]
+60360000:Darksign [03990540]
+60370000:Silver Talisman [03992C50]
+60380000:Gold Talisman [03995360]
+60390000:Fake Dead Talisman [03997A70]
+60400000:Illusory Talisman [0399A180]
+60405000:Dragon Head Stone [0399B508]
+60405010:Dragon Head Stone [0399B512]
+60406000:Dragon Torso Stone [0399B8F0]
+60406010:Dragon Torso Stone [0399B8FA]
+60410000:Repair Powder [0399C890]
+60420000:Torch [0399EFA0]
+60430000:Flame Butterfly [039A16B0]
+60450000:Prism Stone [039A64D0]
+60470000:Hello Carving [039AB2F0]
+60480000:Thank You Carving [039ADA00]
+60490000:I'm Sorry Carving [039B0110]
+60500000:Very Good! Carving [039B2820]
+60510000:Rubbish [039B4F30]
+60511000:Petrified Something [039B5318]
+60525000:Estus Flask Shard [039B89C8]
+60526000:Sublime Bone Dust [039B8DB0]
+60527000:Bonfire Ascetic [039B9198]
+60530000:Alluring Skull [039B9D50]
+60531000:Lloyd's Talisman [039BA138]
+60536000:Pharros' Lockstone [039BB4C0]
+60537000:Fragrant Branch of Yore [039BB8A8]
+60538000:Fire Seed [039BBC90]
+60540000:Throwing Knife [039BC460]
+60550000:Witching Urn [039BEB70]
+60560000:Lightning Urn [039C1280]
+60570000:Firebomb [039C3990]
+60575000:Black Firebomb [039C4D18]
+60580000:Hexing Urn [039C60A0]
+60590000:Poison Throwing Knife [039C87B0]
+60595000:Dung Pie [039C9B38]
+60600000:Lacerating Knife [039CAEC0]
+60610000:Corrosive Urn [039CD5D0]
+60620000:Holy Water Urn [039CFCE0]
+60625000:Fading Soul [039D1068]
+60630000:Soul of a Lost Undead [039D23F0]
+60640000:Large Soul of a Lost Undead [039D4B00]
+60650000:Soul of a Nameless Soldier [039D7210]
+60660000:Large Soul of a Nameless Soldier [039D9920]
+60670000:Soul of a Proud Knight [039DC030]
+60680000:Large Soul of a Proud Knight [039DE740]
+60690000:Soul of a Brave Warrior [039E0E50]
+60700000:Large Soul of a Brave Warrior [039E3560]
+60710000:Soul of a Hero [039E5C70]
+60720000:Soul of a Great Hero [039E8380]
+60760000:Wood Arrow [039F1FC0]
+60770000:Iron Arrow [039F46D0]
+60780000:Magic Arrow [039F6DE0]
+60790000:Lightning Arrow [039F94F0]
+60800000:Fire Arrow [039FBC00]
+60810000:Dark Arrow [039FE310]
+60820000:Poison Arrow [03A00A20]
+60830000:Lacerating Arrow [03A03130]
+60840000:Wooden Greatarrow [03A05840]
+60850000:Iron Greatarrow [03A07F50]
+60860000:Magic Greatarrow [03A0A660]
+60870000:Lightning Greatarrow [03A0CD70]
+60880000:Fire Greatarrow [03A0F480]
+60890000:Dark Greatarrow [03A11B90]
+60900000:Destructive Greatarrow [03A142A0]
+60910000:Wood Bolt [03A169B0]
+60920000:Heavy Bolt [03A190C0]
+60930000:Magic Bolt [03A1B7D0]
+60940000:Lightning Bolt [03A1DEE0]
+60950000:Fire Bolt [03A205F0]
+60960000:Dark Bolt [03A22D00]
+60970000:Titanite Shard [03A25410]
+60975000:Large Titanite Shard [03A26798]
+60980000:Titanite Chunk [03A27B20]
+60990000:Titanite Slab [03A2A230]
+61000000:Twinkling Titanite [03A2C940]
+61030000:Petrified Dragon Bone [03A33E70]
+61060000:Faintstone [03A3B3A0]
+61070000:Boltstone [03A3DAB0]
+61080000:Firedrake Stone [03A401C0]
+61090000:Darknight Stone [03A428D0]
+61100000:Poison Stone [03A44FE0]
+61110000:Bleed Stone [03A476F0]
+61130000:Raw Stone [03A4C510]
+61140000:Magic Stone [03A4EC20]
+61150000:Old Mundane Stone [03A51330]
+61160000:Palestone [03A53A40]
+62000000:Dried Fingers [03B20B80]
+62020000:Bone of Order [03B259A0]
+62030000:White Sign Soapstone [03B280B0]
+62040000:Small White Sign Soapstone [03B2A7C0]
+62045000:Red Sign Soapstone [03B2BB48]
+62050000:Cracked Blue Eye Orb [03B2CED0]
+62060000:Cracked Red Eye Orb [03B2F5E0]
+62070000:Dragon Eye [03B31CF0]
+62100000:Token of Fidelity [03B39220]
+62110000:Token of Spite [03B3B930]
+62120000:Sunlight Medal [03B3E040]
+62130000:Dragon Scale [03B40750]
+62140000:Rat Tail [03B42E60]
+62150000:Awestone [03B45570]
+62160000:Black Separation Crystal [03B47C80]
+62170000:Seed of a Tree of Giants [03B4A390]
+62190000:Petrified Egg [03B4F1B0]
+63000000:"Point" Gesture [03C14DC0]
+63001000:"I won't bite" Gesture [03C151A8]
+63002000:"Proper bow" Gesture [03C15590]
+63003000:"Bow" Gesture [03C15978]
+63004000:"Welcome" Gesture [03C15D60]
+63005000:"Duel bow" Gesture [03C16148]
+63006000:"Wave" Gesture [03C16530]
+63007000:"Pumped up" Gesture [03C16918]
+63008000:"Joy" Gesture [03C16D00]
+63009000:"Warcry" Gesture [03C170E8]
+63010000:"Warmup" Gesture [03C174D0]
+63011000:"Hurrah!" Gesture [03C178B8]
+63012000:"Righty-ho!" Gesture [03C17CA0]
+63013000:"No way" Gesture [03C18088]
+63014000:"This one's me" Gesture [03C18470]
+63015000:"Have mercy!" Gesture [03C18858]
+63016000:"Prostration" Gesture [03C18C40]
+63017000:"Decapitate" Gesture [03C19028]
+63018000:"Fist pump" Gesture [03C19410]
+63019000:"Mock" Gesture [03C197F8]
+63021000:"Praise the Sun" Gesture [03C19FC8]
+64000000:Soul of the Pursuer [03D09000]
+64010000:Soul of the Last Giant [03D0B710]
+64020000:Dragonrider Soul [03D0DE20]
+64030000:Old Dragonslayer Soul [03D10530]
+64040000:Flexile Sentry Soul [03D12C40]
+64050000:Ruin Sentinel Soul [03D15350]
+64060000:Soul of the Lost Sinner [03D17A60]
+64070000:Executioner's Chariot Soul [03D1A170]
+64080000:Skeleton Lord's Soul [03D1C880]
+64090000:Covetous Demon Soul [03D1EF90]
+64100000:Mytha, the Baneful Queen Soul [03D216A0]
+64110000:Smelter Demon Soul [03D23DB0]
+64120000:Old Iron King Soul [03D264C0]
+64130000:Royal Rat Vanguard Soul [03D28BD0]
+64140000:Soul of the Rotten [03D2B2E0]
+64150000:Scorpioness Najka Soul [03D2D9F0]
+64160000:Royal Rat Authority Soul [03D30100]
+64170000:Soul of the Duke's Dear Freja [03D32810]
+64180000:Looking Glass Knight Soul [03D34F20]
+64190000:Demon of Song Soul [03D37630]
+64200000:Soul of Velstadt [03D39D40]
+64210000:Soul of the King [03D3C450]
+64220000:Guardian Dragon Soul [03D3EB60]
+64230000:Ancient Dragon Soul [03D41270]
+64240000:Giant Lord Soul [03D43980]
+64250000:Soul of Nashandra [03D46090]
+64260000:Throne Defender Soul [03D487A0]
+64270000:Throne Watcher Soul [03D4AEB0]
+64280000:Darklurker Soul [03D4D5C0]
+64290000:Belfry Gargoyle Soul [03D4FCD0]
+64300000:Old Witch Soul [03D523E0]
+64310000:Old King Soul [03D54AF0]
+64320000:Old Dead One Soul [03D57200]
+64330000:Old Paledrake Soul [03D59910]
+64500000:Soul of Sinh, the Slumbering Dragon [03D83120]
+64530000:Soul of Elana, Squalid Queen [03D8A650]
+</DropDownList><Address>ds2_data+100</Address></CheatEntry><CheatEntry><ID>1133</ID><Description>"Item ID (hex)"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><ShowAsHex>1</ShowAsHex><Address>ds2_data+100</Address></CheatEntry><CheatEntry><ID>1134</ID><Description>"Quantity"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>ds2_data+104</Address></CheatEntry><CheatEntry><ID>1135</ID><Description>"Upgrade Level"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>ds2_data+108</Address></CheatEntry><CheatEntry><ID>1136</ID><Description>"Infusion"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>ds2_data+10C</Address></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1144</ID><Description>"Cheats"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1139</ID><Description>"Kill All Mobs (once, skips bosses and NPCs)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.killAll()
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1140</ID><Description>"Kill All Mobs (continuous, skips bosses and NPCs)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+DS2.startLoop("killall", 500, function()
+  DS2.killAll()
+end)
+[DISABLE]
+{$lua}
+if syntaxcheck then return end
+DS2.stopLoop("killall")
+
+</AssemblerScript></CheatEntry><CheatEntry><ID>1141</ID><Description>"God Mode (HP locked to max)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+DS2.startLoop("god", 50, function()
+  local c = DS2.ctrl()
+  if c then
+    local mx = readInteger(c + 0x170)
+    writeInteger(c + 0x16C, mx)
+    writeInteger(c + 0x168, mx)
+  end
+end)
+[DISABLE]
+{$lua}
+if syntaxcheck then return end
+DS2.stopLoop("god")
+local c = DS2.ctrl()
+if c then writeInteger(c + 0x16C, -99999) end
+</AssemblerScript></CheatEntry><CheatEntry><ID>1142</ID><Description>"Prevent Death (HP never below 1)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+DS2.startLoop("nodeath", 50, function()
+  local c = DS2.ctrl()
+  if c then writeInteger(c + 0x16C, 1) end
+end)
+[DISABLE]
+{$lua}
+if syntaxcheck then return end
+DS2.stopLoop("nodeath")
+local c = DS2.ctrl()
+if c then writeInteger(c + 0x16C, -99999) end
+</AssemblerScript></CheatEntry><CheatEntry><ID>1143</ID><Description>"Infinite Stamina"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+DS2.startLoop("stam", 30, function()
+  local c = DS2.ctrl()
+  if c then writeFloat(c + 0x1AC, readFloat(c + 0x1B4)) end
+end)
+[DISABLE]
+{$lua}
+if syntaxcheck then return end
+DS2.stopLoop("stam")
+
+</AssemblerScript></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1195</ID><Description>"Teleport"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1182</ID><Description>"Coordinates"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1176</ID><Description>"X"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>20</Offset><Offset>F0</Offset><Offset>F8</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1177</ID><Description>"Height"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>24</Offset><Offset>F0</Offset><Offset>F8</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1178</ID><Description>"Z"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>28</Offset><Offset>F0</Offset><Offset>F8</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1179</ID><Description>"X (visual, read only)"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>90</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1180</ID><Description>"Height (visual, read only)"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>94</Offset><Offset>D0</Offset></Offsets></CheatEntry><CheatEntry><ID>1181</ID><Description>"Z (visual, read only)"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>BaseA</Address><Offsets><Offset>98</Offset><Offset>D0</Offset></Offsets></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1185</ID><Description>"BonfireWarp"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1183</ID><Description>"Target Bonfire"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>4 Bytes</VariableType><DropDownList DisplayValueAsItem="1">2650:Things Betwixt - Fire Keeper's Dwelling
+4650:Majula - Far Fire
+10655:Forest of Fallen Giants - Cardinal Tower
+10660:Forest of Fallen Giants - Soldier's Rest
+10670:Forest of Fallen Giants - Crestfallen's Retreat
+10675:Forest of Fallen Giants - The Place Unbeknownst
+11650:Shrine of Amana - Tower of Prayer
+11655:Shrine of Amana - Crumbled Ruins
+11660:Shrine of Amana - Rhoy's Resting Place
+11670:Shrine of Amana - Rise of the Dead
+14650:Brightstone Cove Tseldora - Lower Brightstone Cove
+14655:Brightstone Cove Tseldora - Royal Army Campsite
+14660:Brightstone Cove Tseldora - Chapel Threshold
+15650:Aldia's Keep - Foregarden
+15655:Aldia's Keep - Ritual Site
+16650:The Lost Bastille - Straid's Cell
+16655:The Lost Bastille - Exile Holding Cells
+16660:The Lost Bastille - The Tower Apart
+16665:Belfry Luna - Upper Ramparts
+16670:The Lost Bastille - McDuff's Workshop
+16675:The Lost Bastille - Servant's Quarters
+16685:Sinners' Rise - The Saltfort
+17650:Harvest Valley - The Mines
+17655:Earthen Peak - Lower Earthen Peak
+17665:Harvest Valley - Poison Pool
+17670:Earthen Peak - Central Earthen Peak
+17675:Earthen Peak - Upper Earthen Peak
+18650:No-man's Wharf - Unseen Path to Heide's
+19650:Iron Keep - Ironhearth Hall
+19655:Iron Keep - Threshold Bridge
+19660:Iron Keep - Eygil's Idol
+19665:Belfry Sol - Belfry Sol Approach
+21650:Drangleic Castle - King's Gate
+21655:Drangleic Castle - Central Castle Drangleic
+21660:Drangleic Castle - Forgotten Chamber
+21665:Drangleic Castle - Underneath Castle Drangleic
+23650:Huntsman's Copse - Undead Refuge
+23655:Huntsman's Copse - Bridge Approach
+23660:Huntsman's Copse - Undead Lockaway
+23665:Huntsman's Copse - Undead Purgatory
+24650:Undead Crypt - Undead Ditch
+24655:Undead Crypt - Undead Crypt Entrance
+25650:Black Gulch - Black Gulch Mouth
+25655:The Gutter - Central Gutter
+25660:Black Gulch - Hidden Chamber
+25665:The Gutter - Upper Gutter
+27650:Dragon Aerie - Dragon Aerie
+27655:Dragon Shrine - Shrine Entrance
+29650:Shaded Woods - Old Akelarre
+31650:Heide's Tower of Flame - Tower of Flame
+31655:Heide's Tower of Flame - Heide's Ruin
+31660:Heide's Tower of Flame - The Blue Cathedral
+32655:Shaded Woods - Ruined Fork Road
+32660:Shaded Woods - Shaded Ruins
+33655:Doors of Pharros - Gyrm's Respite
+33660:Doors of Pharros - Ordeal's End
+34650:Grave of Saints - Grave Entrance
+34655:Grave of Saints - Harvel's Resting Place
+35650:Shulva Sanctum City - Sanctum Walk
+35655:Shulva Sanctum City - Priestess's Chamber
+35665:Dragon's Rest - Sanctum Nadir
+35670:Dragon's Sanctum - Hidden Sanctum Chamber
+35675:Dragon's Sanctum - Lair of the Imperfect
+35680:Dragon's Sanctum - Sanctum Interior
+35685:Shulva Sanctum City - Tower of Prayer
+36650:Brume Tower - Entrance
+36655:Brume Tower - Foyer
+36660:Brume Tower - Upper Floor
+36665:Iron Passage - Iron Passage
+36670:Brume Tower - Lowermost Floor
+36675:Brume Tower - The Smelter Throne
+37650:Frozen Eleum Loyce - Outer Wall
+37660:Frozen Eleum Loyce - Abandoned Dwelling
+37665:Frozen Eleum Loyce - Lower Garrison
+37670:Grand Cathedral - Grand Cathedral
+37675:Frozen Eleum Loyce - Expulsion Chamber
+37685:Frozen Eleum Loyce - Inner Wall
+</DropDownList><Address>ds2_data+120</Address></CheatEntry><CheatEntry><ID>1184</ID><Description>"← Warp"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.warp(readInteger(DS2.data() + 0x120))
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1186</ID><Description>"Save / Restore Position"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1151</ID><Description>"Save / Restore #1"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1146</ID><Description>"Save position #1"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.savePos(0)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1147</ID><Description>"Restore position #1"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.loadPos(0)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1148</ID><Description>"X"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+20</Address></CheatEntry><CheatEntry><ID>1149</ID><Description>"Height"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+24</Address></CheatEntry><CheatEntry><ID>1150</ID><Description>"Z"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+28</Address></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1157</ID><Description>"Save / Restore #2"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1152</ID><Description>"Save position #2"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.savePos(1)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1153</ID><Description>"Restore position #2"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.loadPos(1)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1154</ID><Description>"X"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+30</Address></CheatEntry><CheatEntry><ID>1155</ID><Description>"Height"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+34</Address></CheatEntry><CheatEntry><ID>1156</ID><Description>"Z"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+38</Address></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1163</ID><Description>"Save / Restore #3"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1158</ID><Description>"Save position #3"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.savePos(2)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1159</ID><Description>"Restore position #3"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.loadPos(2)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1160</ID><Description>"X"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+40</Address></CheatEntry><CheatEntry><ID>1161</ID><Description>"Height"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+44</Address></CheatEntry><CheatEntry><ID>1162</ID><Description>"Z"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+48</Address></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1169</ID><Description>"Save / Restore #4"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1164</ID><Description>"Save position #4"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.savePos(3)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1165</ID><Description>"Restore position #4"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.loadPos(3)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1166</ID><Description>"X"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+50</Address></CheatEntry><CheatEntry><ID>1167</ID><Description>"Height"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+54</Address></CheatEntry><CheatEntry><ID>1168</ID><Description>"Z"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+58</Address></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1175</ID><Description>"Save / Restore #5"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1170</ID><Description>"Save position #5"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.savePos(4)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1171</ID><Description>"Restore position #5"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  DS2.loadPos(4)
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1172</ID><Description>"X"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+60</Address></CheatEntry><CheatEntry><ID>1173</ID><Description>"Height"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+64</Address></CheatEntry><CheatEntry><ID>1174</ID><Description>"Z"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+68</Address></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1194</ID><Description>"Move"</Description><Options moHideChildren="1"/><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1187</ID><Description>"Step (meters)"</Description><ShowAsSigned>0</ShowAsSigned><VariableType>Float</VariableType><Address>ds2_data+10</Address></CheatEntry><CheatEntry><ID>1188</ID><Description>"Up"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  local p = DS2.pos()
+  if not p then error("Player not loaded") end
+  local a = p + 4
+  writeFloat(a, readFloat(a) + readFloat(DS2.data() + 0x10))
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1189</ID><Description>"Down"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  local p = DS2.pos()
+  if not p then error("Player not loaded") end
+  local a = p + 4
+  writeFloat(a, readFloat(a) - readFloat(DS2.data() + 0x10))
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1190</ID><Description>"X +"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  local p = DS2.pos()
+  if not p then error("Player not loaded") end
+  local a = p + 0
+  writeFloat(a, readFloat(a) + readFloat(DS2.data() + 0x10))
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1191</ID><Description>"X -"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  local p = DS2.pos()
+  if not p then error("Player not loaded") end
+  local a = p + 0
+  writeFloat(a, readFloat(a) - readFloat(DS2.data() + 0x10))
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1192</ID><Description>"Z +"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  local p = DS2.pos()
+  if not p then error("Player not loaded") end
+  local a = p + 8
+  writeFloat(a, readFloat(a) + readFloat(DS2.data() + 0x10))
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1193</ID><Description>"Z -"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>[ENABLE]
+{$lua}
+if syntaxcheck then return end
+local ok, err = pcall(function()
+  local p = DS2.pos()
+  if not p then error("Player not loaded") end
+  local a = p + 8
+  writeFloat(a, readFloat(a) - readFloat(DS2.data() + 0x10))
+end)
+DS2.autoOff(memrec)
+if not ok then print("DS2 table: " .. tostring(err)) end
+[DISABLE]
+</AssemblerScript></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry></CheatEntries>
+  <UserdefinedSymbols/>
+</CheatTable>
