@@ -1,0 +1,750 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CheatTable CheatEngineTableVersion="45">
+<CheatEntries>
+<CheatEntry><ID>1162</ID><Description>"Open - DS1R Table v1.0 (ported from DS3 TGA v3.2.2) - Game: DARK SOULS REMASTERED"</Description><Options moHideChildren="1" moDeactivateChildrenAsWell="1"/><Color>008000</Color><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+--  Dark Souls Remastered (DarkSoulsRemastered.exe, x64) - base pointers via AOB
+--  Ported layout from DS3 TGA v3.2.2 (Statistics / Hero / Scripts / Teleport)
+if getOpenedProcessID() == 0 or getAddressSafe('DarkSoulsRemastered.exe') == nil then
+  openProcess('DarkSoulsRemastered.exe')
+end
+if getAddressSafe('DarkSoulsRemastered.exe') == nil then
+  error('DarkSoulsRemastered.exe is not running / not attached')
+end
+
+local function s32(v) if v and v &gt; 0x7FFFFFFF then return v - 0x100000000 end return v end
+
+local function ripScan(name, pattern, dispOffset, instrLen)
+  local sl = AOBScan(pattern, '+X')
+  if sl == nil or sl.Count == 0 then
+    if sl then sl.destroy() end
+    error('AOB not found: ' .. name)
+  end
+  local a = tonumber(sl[0], 16)
+  sl.destroy()
+  local target = a + instrLen + s32(readInteger(a + dispOffset))
+  unregisterSymbol(name)
+  registerSymbol(name, target, true)
+  return target
+end
+
+ripScan('WorldChrMan', '48 8B 05 ?? ?? ?? ?? 48 8B 48 68 48 85 C9 0F 84 ?? ?? ?? ?? 48 39 5E 10 0F 84 ?? ?? ?? ?? 48', 3, 7)
+ripScan('GameDataMan', '48 8B 05 ?? ?? ?? ?? 48 85 C0 ?? ?? F3 0F 58 80 AC 00 00 00', 3, 7)
+ripScan('ChrDbgFlags', '80 3D ?? ?? ?? ?? 00 48 8B 8F ?? ?? ?? ?? 0F B6 DB', 2, 7)
+ripScan('GameMan',     '48 8B 3D ?? ?? ?? ?? 80 BF 7F 0B 00 00 00 75 0B', 3, 7)
+do
+  local sl = AOBScan('48 89 5C 24 08 57 48 83 EC 20 48 8B D9 8B FA 48 8B 49 08 48 85 C9 0F 84 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 4B 08', '+X')
+  if sl == nil or sl.Count == 0 then
+    if sl then sl.destroy() end
+    error('AOB not found: BonfireWarpFunc')
+  end
+  unregisterSymbol('BonfireWarpFunc')
+  registerSymbol('BonfireWarpFunc', tonumber(sl[0], 16), true)
+  sl.destroy()
+end
+
+-- scratch memory: teleport target, 5 saved positions
+if getAddressSafe('DS1R_Mem') == nil then
+  local m = allocateMemory(0x200)
+  registerSymbol('DS1R_Mem', m, true)
+  registerSymbol('TeleTarget',    m + 0x10, true)
+  registerSymbol('SavedPos',      m + 0x40, true)
+end
+
+---------------------------------------------------------------- helpers
+function DS1R_player()
+  local wcm = readPointer('WorldChrMan')
+  if wcm == nil or wcm == 0 then return nil end
+  local pi = readPointer(wcm + 0x68)
+  if pi == nil or pi == 0 then return nil end
+  return pi
+end
+
+function DS1R_getPos()
+  local pi = DS1R_player(); if not pi then return nil end
+  local ctrl = readPointer(pi + 0x68); if not ctrl or ctrl == 0 then return nil end
+  local ph = readPointer(ctrl + 0x28); if not ph or ph == 0 then return nil end
+  return readFloat(ph + 0x10), readFloat(ph + 0x14), readFloat(ph + 0x18), readFloat(ph + 0x4)
+end
+
+-- the physics engine overwrites ChrPhysics every frame, so teleport writes the
+-- havok phantom (PlayerIns+7B8 -&gt; +2E0 -&gt; +120)
+function DS1R_teleport(x, y, z, angle)
+  local pi = DS1R_player(); if not pi then error('no player loaded') end
+  local hk = readPointer(pi + 0x7B8); if not hk or hk == 0 then error('no physics object') end
+  local phantom = readPointer(hk + 0x2E0); if not phantom or phantom == 0 then error('no havok phantom') end
+  writeFloat(phantom + 0x120, x); writeFloat(phantom + 0x124, y); writeFloat(phantom + 0x128, z)
+  writeFloat(hk + 0x30, x); writeFloat(hk + 0x34, y); writeFloat(hk + 0x38, z)
+  if angle then
+    local ph = readPointer(readPointer(pi + 0x68) + 0x28)
+    writeFloat(ph + 0x4, angle)
+  end
+end
+
+-- iterate every character in the 17 WorldBlockChr slots of WorldChrMan
+function DS1R_forEachChr(fn)
+  local wcm = readPointer('WorldChrMan'); if not wcm or wcm == 0 then return end
+  for i = 0, 16 do
+    local blk = wcm + 0x680 + i * 0xE8
+    local cnt = readInteger(blk + 0x48) or 0
+    local arr = readPointer(blk + 0x50)
+    if arr and arr ~= 0 and cnt &gt; 0 and cnt &lt; 2000 then
+      for j = 0, cnt - 1 do
+        local c = readPointer(arr + j * 0x38)
+        if c and c ~= 0 then fn(c) end
+      end
+    end
+  end
+end
+-- bonfire warp: GameMan+B34 = last bonfire ID, then BonfireWarpFunc([GameDataMan], 1)
+function DS1R_bonfireWarp(id)
+  if not DS1R_player() then error('load into the game first') end
+  local gm = readPointer('GameMan')
+  if id then writeInteger(gm + 0xB34, id) end
+  executeCodeEx(0, 5000, getAddress('BonfireWarpFunc'), readPointer('GameDataMan'), 1)
+end
+-- boss models (cXXXX) that Kill All must never touch, even if their team type is "enemy"
+DS1R_BossModels = {
+  [2230]=true,[2231]=true,[2232]=true,[2240]=true,[2250]=true,[2320]=true,[2360]=true,[2730]=true,
+  [3230]=true,[3320]=true,[3430]=true,[3471]=true,[3472]=true,[4100]=true,[4500]=true,[4510]=true,
+  [5200]=true,[5201]=true,[5202]=true,[5210]=true,[5220]=true,[5230]=true,[5250]=true,[5260]=true,
+  [5261]=true,[5270]=true,[5271]=true,[5280]=true,[5290]=true,[5291]=true,[5320]=true,[5350]=true,
+  [5352]=true,[5370]=true,[5390]=true,[5400]=true,[5401]=true,
+}
+-- ChrIns+88 = model name as UTF-16 ("c5210")
+function DS1R_chrModel(c)
+  local s = readString(c + 0x88, 5, true)
+  if s and s:sub(1, 1) == 'c' then return tonumber(s:sub(2, 5)) end
+  return nil
+end
+
+print('[DS1R] table activated')
+[DISABLE]
+</AssemblerScript><CheatEntries><CheatEntry><ID>1012</ID><Description>"Statistics"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1011</ID><Description>"Character"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1001</ID><Description>"Character Name"</Description><VariableType>String</VariableType><Length>16</Length><Unicode>1</Unicode><CodePage>0</CodePage><ZeroTerminate>1</ZeroTerminate><Address>[[GameDataMan]+10]+A8</Address></CheatEntry><CheatEntry><ID>1002</ID><Description>"Soul Level"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+90</Address></CheatEntry><CheatEntry><ID>1003</ID><Description>"Souls"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+94</Address></CheatEntry><CheatEntry><ID>1004</ID><Description>"Humanity"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+84</Address></CheatEntry><CheatEntry><ID>1005</ID><Description>"Class"</Description><DropDownList DisplayValueAsItem="1">0:Warrior
+1:Knight
+2:Wanderer
+3:Thief
+4:Bandit
+5:Hunter
+6:Sorcerer
+7:Pyromancer
+8:Cleric
+9:Deprived
+</DropDownList><ShowAsSigned>1</ShowAsSigned><VariableType>Byte</VariableType><Address>[[GameDataMan]+10]+CE</Address></CheatEntry><CheatEntry><ID>1006</ID><Description>"Health"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+3E8</Address></CheatEntry><CheatEntry><ID>1007</ID><Description>"Max Health"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+3EC</Address></CheatEntry><CheatEntry><ID>1008</ID><Description>"Stamina"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+3F8</Address></CheatEntry><CheatEntry><ID>1009</ID><Description>"Max Stamina"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+3FC</Address></CheatEntry><CheatEntry><ID>1010</ID><Description>"Team Type"</Description><DropDownList DisplayValueAsItem="1">0:None
+1:Human
+2:White Phantom
+3:Black Phantom
+4:Hollow
+5:Wandering Ghost
+6:Enemy
+7:Boss / Strong Enemy
+8:Ally (NPC)
+9:Hostile NPC
+10:Decoy
+11:Red Child
+12:Fighting Ally
+13:Intruder
+14:Neutral
+15:Charmed
+</DropDownList><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+D8</Address></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1057</ID><Description>"Hero"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1019</ID><Description>"Stats"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1013</ID><Description>"HP"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+3E8</Address></CheatEntry><CheatEntry><ID>1014</ID><Description>"MaxHP"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+3EC</Address></CheatEntry><CheatEntry><ID>1015</ID><Description>"BaseMaxHP"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+1C</Address></CheatEntry><CheatEntry><ID>1016</ID><Description>"SP (Stamina)"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+3F8</Address></CheatEntry><CheatEntry><ID>1017</ID><Description>"MaxSP"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+3FC</Address></CheatEntry><CheatEntry><ID>1018</ID><Description>"BaseMaxSP"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+38</Address></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1031</ID><Description>"Attributes"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1020</ID><Description>"Soul Level"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+90</Address></CheatEntry><CheatEntry><ID>1021</ID><Description>"Vitality"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+40</Address></CheatEntry><CheatEntry><ID>1022</ID><Description>"Attunement"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+48</Address></CheatEntry><CheatEntry><ID>1023</ID><Description>"Endurance"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+50</Address></CheatEntry><CheatEntry><ID>1024</ID><Description>"Strength"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+58</Address></CheatEntry><CheatEntry><ID>1025</ID><Description>"Dexterity"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+60</Address></CheatEntry><CheatEntry><ID>1026</ID><Description>"Resistance"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+88</Address></CheatEntry><CheatEntry><ID>1027</ID><Description>"Intelligence"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+68</Address></CheatEntry><CheatEntry><ID>1028</ID><Description>"Faith"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+70</Address></CheatEntry><CheatEntry><ID>1029</ID><Description>"Humanity"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+84</Address></CheatEntry><CheatEntry><ID>1030</ID><Description>"Souls"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+94</Address></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1052</ID><Description>"Equipped Gear (item IDs, best viewed - re-equip in menu to apply)"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1032</ID><Description>"Left Hand 1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+324</Address></CheatEntry><CheatEntry><ID>1033</ID><Description>"Right Hand 1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+328</Address></CheatEntry><CheatEntry><ID>1034</ID><Description>"Left Hand 2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+32C</Address></CheatEntry><CheatEntry><ID>1035</ID><Description>"Right Hand 2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+330</Address></CheatEntry><CheatEntry><ID>1036</ID><Description>"Arrow 1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+334</Address></CheatEntry><CheatEntry><ID>1037</ID><Description>"Bolt 1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+338</Address></CheatEntry><CheatEntry><ID>1038</ID><Description>"Arrow 2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+33C</Address></CheatEntry><CheatEntry><ID>1039</ID><Description>"Bolt 2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+340</Address></CheatEntry><CheatEntry><ID>1040</ID><Description>"Helmet"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+344</Address></CheatEntry><CheatEntry><ID>1041</ID><Description>"Armor"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+348</Address></CheatEntry><CheatEntry><ID>1042</ID><Description>"Gauntlets"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+34C</Address></CheatEntry><CheatEntry><ID>1043</ID><Description>"Leggings"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+350</Address></CheatEntry><CheatEntry><ID>1044</ID><Description>"Hair"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+354</Address></CheatEntry><CheatEntry><ID>1045</ID><Description>"Ring 1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+358</Address></CheatEntry><CheatEntry><ID>1046</ID><Description>"Ring 2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+35C</Address></CheatEntry><CheatEntry><ID>1047</ID><Description>"Quick Item #1"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+360</Address></CheatEntry><CheatEntry><ID>1048</ID><Description>"Quick Item #2"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+364</Address></CheatEntry><CheatEntry><ID>1049</ID><Description>"Quick Item #3"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+368</Address></CheatEntry><CheatEntry><ID>1050</ID><Description>"Quick Item #4"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+36C</Address></CheatEntry><CheatEntry><ID>1051</ID><Description>"Quick Item #5"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+370</Address></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1056</ID><Description>"Character"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1053</ID><Description>"Character Name"</Description><VariableType>String</VariableType><Length>16</Length><Unicode>1</Unicode><CodePage>0</CodePage><ZeroTerminate>1</ZeroTerminate><Address>[[GameDataMan]+10]+A8</Address></CheatEntry><CheatEntry><ID>1054</ID><Description>"Class"</Description><DropDownList DisplayValueAsItem="1">0:Warrior
+1:Knight
+2:Wanderer
+3:Thief
+4:Bandit
+5:Hunter
+6:Sorcerer
+7:Pyromancer
+8:Cleric
+9:Deprived
+</DropDownList><ShowAsSigned>1</ShowAsSigned><VariableType>Byte</VariableType><Address>[[GameDataMan]+10]+CE</Address></CheatEntry><CheatEntry><ID>1055</ID><Description>"Team Type"</Description><DropDownList DisplayValueAsItem="1">0:None
+1:Human
+2:White Phantom
+3:Black Phantom
+4:Hollow
+5:Wandering Ghost
+6:Enemy
+7:Boss / Strong Enemy
+8:Ally (NPC)
+9:Hostile NPC
+10:Decoy
+11:Red Child
+12:Fighting Ally
+13:Intruder
+14:Neutral
+15:Charmed
+</DropDownList><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[WorldChrMan]+68]+D8</Address></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1079</ID><Description>"Scripts"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1062</ID><Description>"Build Creation"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1058</ID><Description>"Add 10 000 Souls"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local a = getAddress('[[GameDataMan]+10]+94')
+writeInteger(a, (readInteger(a) or 0) + 10000)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1059</ID><Description>"Add 100 000 Souls"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local a = getAddress('[[GameDataMan]+10]+94')
+writeInteger(a, (readInteger(a) or 0) + 100000)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1060</ID><Description>"Add 1 000 000 Souls"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local a = getAddress('[[GameDataMan]+10]+94')
+writeInteger(a, (readInteger(a) or 0) + 1000000)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1061</ID><Description>"Souls"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[[GameDataMan]+10]+94</Address></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1078</ID><Description>"Cheats"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1063</ID><Description>"Kill All Monsters (no bosses, no NPCs)"</Description><Color>0000FF</Color><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+
+local killed, skipped = 0, 0
+DS1R_forEachChr(function(c)
+  local team = readInteger(c + 0xD8)
+  local hp = readInteger(c + 0x3E8)
+  if hp and hp &gt; 0 and hp &lt; 0x7FFFFFFF then
+    local model = DS1R_chrModel(c)
+    -- only team 6 (enemy); never bosses (model list), never c0000 humans (NPCs / phantoms),
+    -- team 7 = boss, 8/9 = friendly/hostile NPC
+    if team == 6 and model and model ~= 0 and model ~= 1000 and not DS1R_BossModels[model] then
+      writeInteger(c + 0x3E8, 0)
+      killed = killed + 1
+    else
+      skipped = skipped + 1
+    end
+  end
+end)
+print(string.format('[DS1R] Kill All Monsters: %d killed, %d skipped (player/boss/NPC)', killed, skipped))
+
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1064</ID><Description>"No Death (Player)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// PlayerNoDead
+[ENABLE]
+ChrDbgFlags+0:
+  db 01
+[DISABLE]
+ChrDbgFlags+0:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1065</ID><Description>"One-Hit Kill (Player Exterminate)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// PlayerExterminate
+[ENABLE]
+ChrDbgFlags+1:
+  db 01
+[DISABLE]
+ChrDbgFlags+1:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1066</ID><Description>"Infinite Stamina"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoStaminaConsume
+[ENABLE]
+ChrDbgFlags+2:
+  db 01
+[DISABLE]
+ChrDbgFlags+2:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1067</ID><Description>"No MP Consume"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoMPConsume
+[ENABLE]
+ChrDbgFlags+3:
+  db 01
+[DISABLE]
+ChrDbgFlags+3:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1068</ID><Description>"Infinite Arrows / Bolts"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoArrowConsume
+[ENABLE]
+ChrDbgFlags+4:
+  db 01
+[DISABLE]
+ChrDbgFlags+4:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1069</ID><Description>"Infinite Spell Uses"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoMagicQtyConsume
+[ENABLE]
+ChrDbgFlags+5:
+  db 01
+[DISABLE]
+ChrDbgFlags+5:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1070</ID><Description>"Player Hide (enemies cannot see you)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// PlayerHide
+[ENABLE]
+ChrDbgFlags+6:
+  db 01
+[DISABLE]
+ChrDbgFlags+6:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1071</ID><Description>"Player Silence (enemies cannot hear you)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// PlayerSilence
+[ENABLE]
+ChrDbgFlags+7:
+  db 01
+[DISABLE]
+ChrDbgFlags+7:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1072</ID><Description>"All No Death (nobody can die)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoDead
+[ENABLE]
+ChrDbgFlags+8:
+  db 01
+[DISABLE]
+ChrDbgFlags+8:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1073</ID><Description>"All No Damage"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoDamage
+[ENABLE]
+ChrDbgFlags+9:
+  db 01
+[DISABLE]
+ChrDbgFlags+9:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1074</ID><Description>"All No Hit"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoHit
+[ENABLE]
+ChrDbgFlags+A:
+  db 01
+[DISABLE]
+ChrDbgFlags+A:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1075</ID><Description>"All No Attack (enemies do not attack)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoAttack
+[ENABLE]
+ChrDbgFlags+B:
+  db 01
+[DISABLE]
+ChrDbgFlags+B:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1076</ID><Description>"All No Move (enemies freeze)"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoMove
+[ENABLE]
+ChrDbgFlags+C:
+  db 01
+[DISABLE]
+ChrDbgFlags+C:
+  db 00
+</AssemblerScript></CheatEntry><CheatEntry><ID>1077</ID><Description>"Disable Enemy AI"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>// AllNoUpdateAI
+[ENABLE]
+ChrDbgFlags+D:
+  db 01
+[DISABLE]
+ChrDbgFlags+D:
+  db 00
+</AssemblerScript></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1161</ID><Description>"Teleport"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1105</ID><Description>"Bonfire Warp"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1102</ID><Description>"Bonfires"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1080</ID><Description>"Undead Asylum  [1812960]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1812960)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1081</ID><Description>"Firelink Shrine  [1021960]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1021960)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1082</ID><Description>"Sunlight Altar  [1011961]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1011961)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1083</ID><Description>"Undead Parish  [1011964]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1011964)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1084</ID><Description>"Depths  [1001960]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1001960)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1085</ID><Description>"Daughter of Chaos  [1401960]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1401960)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1086</ID><Description>"Anor Londo  [1511960]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1511960)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1087</ID><Description>"Chamber of the Princess  [1511950]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1511950)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1088</ID><Description>"Darkmoon Tomb  [1511962]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1511962)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1089</ID><Description>"Painted World of Ariamis  [1101960]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1101960)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1090</ID><Description>"The Abyss  [1601950]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1601950)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1091</ID><Description>"Catacombs  [1301962]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1301962)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1092</ID><Description>"Tomb of the Giants  [1311961]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1311961)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1093</ID><Description>"Altar of the Gravelord  [1311950]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1311950)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1094</ID><Description>"Stone Dragon (Ash Lake)  [1321960]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1321960)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1095</ID><Description>"The Duke's Archives  [1701960]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1701960)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1096</ID><Description>"Crystal Cave  [1701950]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1701950)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1097</ID><Description>"Sanctuary Garden (DLC)  [1211963]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1211963)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1098</ID><Description>"Oolacile Sanctuary (DLC)  [1211961]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1211961)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1099</ID><Description>"Oolacile Township (DLC)  [1211962]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1211962)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1100</ID><Description>"Oolacile Township Dungeon (DLC)  [1211964]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1211964)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1101</ID><Description>"Chasm of the Abyss (DLC)  [1211950]"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(1211950)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1103</ID><Description>"Last Bonfire ID (respawn point)"</Description><ShowAsSigned>1</ShowAsSigned><VariableType>4 Bytes</VariableType><Address>[GameMan]+B34</Address></CheatEntry><CheatEntry><ID>1104</ID><Description>"Warp to Last Bonfire ID"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+DS1R_bonfireWarp(nil)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1110</ID><Description>"Coordinates (current, read-only - use the Teleport scripts to move)"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1106</ID><Description>"Angle (writable)"</Description><VariableType>Float</VariableType><Address>[[[[WorldChrMan]+68]+68]+28]+4</Address></CheatEntry><CheatEntry><ID>1107</ID><Description>"X"</Description><VariableType>Float</VariableType><Address>[[[[WorldChrMan]+68]+68]+28]+10</Address></CheatEntry><CheatEntry><ID>1108</ID><Description>"Y (height)"</Description><VariableType>Float</VariableType><Address>[[[[WorldChrMan]+68]+68]+28]+14</Address></CheatEntry><CheatEntry><ID>1109</ID><Description>"Z"</Description><VariableType>Float</VariableType><Address>[[[[WorldChrMan]+68]+68]+28]+18</Address></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1116</ID><Description>"Teleport to Target Coordinates"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1111</ID><Description>"Target X"</Description><VariableType>Float</VariableType><Address>TeleTarget</Address></CheatEntry><CheatEntry><ID>1112</ID><Description>"Target Y (height)"</Description><VariableType>Float</VariableType><Address>TeleTarget+4</Address></CheatEntry><CheatEntry><ID>1113</ID><Description>"Target Z"</Description><VariableType>Float</VariableType><Address>TeleTarget+8</Address></CheatEntry><CheatEntry><ID>1114</ID><Description>"Copy current position to Target"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local x,y,z = DS1R_getPos()
+local m = getAddress('TeleTarget')
+writeFloat(m,x); writeFloat(m+4,y); writeFloat(m+8,z)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1115</ID><Description>"Teleport to Target"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('TeleTarget')
+DS1R_teleport(readFloat(m), readFloat(m+4), readFloat(m+8))
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1119</ID><Description>"Quick Nudge"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1117</ID><Description>"Up +5 m"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local x,y,z = DS1R_getPos()
+DS1R_teleport(x, y + 5, z)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1118</ID><Description>"Down -5 m"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local x,y,z = DS1R_getPos()
+DS1R_teleport(x, y - 5, z)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1160</ID><Description>"Save / Restore Position"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1127</ID><Description>"Save / Restore #1"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1120</ID><Description>"Save #1"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 0
+local x,y,z,a = DS1R_getPos()
+if not x then error('no player') end
+writeFloat(m,x); writeFloat(m+4,y); writeFloat(m+8,z); writeFloat(m+12,a)
+print(string.format('[DS1R] Saved #1: %.2f %.2f %.2f', x, y, z))
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1121</ID><Description>"Restore #1"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 0
+local x,y,z,a = readFloat(m), readFloat(m+4), readFloat(m+8), readFloat(m+12)
+if x == 0 and y == 0 and z == 0 then error('slot is empty') end
+DS1R_teleport(x, y, z, a)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1126</ID><Description>"Saved Coordinates"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1122</ID><Description>"X"</Description><VariableType>Float</VariableType><Address>SavedPos+0</Address></CheatEntry><CheatEntry><ID>1123</ID><Description>"Y (height)"</Description><VariableType>Float</VariableType><Address>SavedPos+4</Address></CheatEntry><CheatEntry><ID>1124</ID><Description>"Z"</Description><VariableType>Float</VariableType><Address>SavedPos+8</Address></CheatEntry><CheatEntry><ID>1125</ID><Description>"Angle"</Description><VariableType>Float</VariableType><Address>SavedPos+C</Address></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1135</ID><Description>"Save / Restore #2"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1128</ID><Description>"Save #2"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 16
+local x,y,z,a = DS1R_getPos()
+if not x then error('no player') end
+writeFloat(m,x); writeFloat(m+4,y); writeFloat(m+8,z); writeFloat(m+12,a)
+print(string.format('[DS1R] Saved #2: %.2f %.2f %.2f', x, y, z))
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1129</ID><Description>"Restore #2"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 16
+local x,y,z,a = readFloat(m), readFloat(m+4), readFloat(m+8), readFloat(m+12)
+if x == 0 and y == 0 and z == 0 then error('slot is empty') end
+DS1R_teleport(x, y, z, a)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1134</ID><Description>"Saved Coordinates"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1130</ID><Description>"X"</Description><VariableType>Float</VariableType><Address>SavedPos+10</Address></CheatEntry><CheatEntry><ID>1131</ID><Description>"Y (height)"</Description><VariableType>Float</VariableType><Address>SavedPos+14</Address></CheatEntry><CheatEntry><ID>1132</ID><Description>"Z"</Description><VariableType>Float</VariableType><Address>SavedPos+18</Address></CheatEntry><CheatEntry><ID>1133</ID><Description>"Angle"</Description><VariableType>Float</VariableType><Address>SavedPos+1C</Address></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1143</ID><Description>"Save / Restore #3"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1136</ID><Description>"Save #3"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 32
+local x,y,z,a = DS1R_getPos()
+if not x then error('no player') end
+writeFloat(m,x); writeFloat(m+4,y); writeFloat(m+8,z); writeFloat(m+12,a)
+print(string.format('[DS1R] Saved #3: %.2f %.2f %.2f', x, y, z))
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1137</ID><Description>"Restore #3"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 32
+local x,y,z,a = readFloat(m), readFloat(m+4), readFloat(m+8), readFloat(m+12)
+if x == 0 and y == 0 and z == 0 then error('slot is empty') end
+DS1R_teleport(x, y, z, a)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1142</ID><Description>"Saved Coordinates"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1138</ID><Description>"X"</Description><VariableType>Float</VariableType><Address>SavedPos+20</Address></CheatEntry><CheatEntry><ID>1139</ID><Description>"Y (height)"</Description><VariableType>Float</VariableType><Address>SavedPos+24</Address></CheatEntry><CheatEntry><ID>1140</ID><Description>"Z"</Description><VariableType>Float</VariableType><Address>SavedPos+28</Address></CheatEntry><CheatEntry><ID>1141</ID><Description>"Angle"</Description><VariableType>Float</VariableType><Address>SavedPos+2C</Address></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1151</ID><Description>"Save / Restore #4"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1144</ID><Description>"Save #4"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 48
+local x,y,z,a = DS1R_getPos()
+if not x then error('no player') end
+writeFloat(m,x); writeFloat(m+4,y); writeFloat(m+8,z); writeFloat(m+12,a)
+print(string.format('[DS1R] Saved #4: %.2f %.2f %.2f', x, y, z))
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1145</ID><Description>"Restore #4"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 48
+local x,y,z,a = readFloat(m), readFloat(m+4), readFloat(m+8), readFloat(m+12)
+if x == 0 and y == 0 and z == 0 then error('slot is empty') end
+DS1R_teleport(x, y, z, a)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1150</ID><Description>"Saved Coordinates"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1146</ID><Description>"X"</Description><VariableType>Float</VariableType><Address>SavedPos+30</Address></CheatEntry><CheatEntry><ID>1147</ID><Description>"Y (height)"</Description><VariableType>Float</VariableType><Address>SavedPos+34</Address></CheatEntry><CheatEntry><ID>1148</ID><Description>"Z"</Description><VariableType>Float</VariableType><Address>SavedPos+38</Address></CheatEntry><CheatEntry><ID>1149</ID><Description>"Angle"</Description><VariableType>Float</VariableType><Address>SavedPos+3C</Address></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry><CheatEntry><ID>1159</ID><Description>"Save / Restore #5"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1152</ID><Description>"Save #5"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 64
+local x,y,z,a = DS1R_getPos()
+if not x then error('no player') end
+writeFloat(m,x); writeFloat(m+4,y); writeFloat(m+8,z); writeFloat(m+12,a)
+print(string.format('[DS1R] Saved #5: %.2f %.2f %.2f', x, y, z))
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1153</ID><Description>"Restore #5"</Description><VariableType>Auto Assembler Script</VariableType><AssemblerScript>{$lua}
+if syntaxcheck then return end
+[ENABLE]
+local ok, err = pcall(function()
+local m = getAddress('SavedPos') + 64
+local x,y,z,a = readFloat(m), readFloat(m+4), readFloat(m+8), readFloat(m+12)
+if x == 0 and y == 0 and z == 0 then error('slot is empty') end
+DS1R_teleport(x, y, z, a)
+end)
+if not ok then print('[DS1R] ' .. tostring(err)) end
+local mr = memrec
+createTimer(100, function() mr.Active = false end)
+[DISABLE]
+</AssemblerScript></CheatEntry><CheatEntry><ID>1158</ID><Description>"Saved Coordinates"</Description><Options moHideChildren="1"/><GroupHeader>1</GroupHeader><CheatEntries><CheatEntry><ID>1154</ID><Description>"X"</Description><VariableType>Float</VariableType><Address>SavedPos+40</Address></CheatEntry><CheatEntry><ID>1155</ID><Description>"Y (height)"</Description><VariableType>Float</VariableType><Address>SavedPos+44</Address></CheatEntry><CheatEntry><ID>1156</ID><Description>"Z"</Description><VariableType>Float</VariableType><Address>SavedPos+48</Address></CheatEntry><CheatEntry><ID>1157</ID><Description>"Angle"</Description><VariableType>Float</VariableType><Address>SavedPos+4C</Address></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry></CheatEntries></CheatEntry>
+</CheatEntries>
+<UserdefinedSymbols/>
+<Comments>DS1R table built from DS3_TGA_v3.2.2_fixed layout: Statistics, Hero, Scripts, Teleport + Kill All Monsters (except bosses / NPCs) and nearby Item Vac.
+Activate the top "Open" script first.</Comments>
+</CheatTable>
