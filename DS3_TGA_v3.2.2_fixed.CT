@@ -41693,8 +41693,6 @@ label(Vac_return3)
  Vac_return2:
 
  Vac3: //CORPSE ITEMS
-     movss xmm3,[rdx+30]
-
      push rax
      push rsi
      mov rsi,[WorldChrMan]
@@ -41704,12 +41702,12 @@ label(Vac_return3)
      mov [rdx+30],eax //X coord
      mov eax,[rsi+84]
      mov [rdx+34],eax //Y coord
-     pop rax
      mov eax,[rsi+88]
      mov [rdx+38],eax //Z coord
      pop rsi
      pop rax
 
+     movss xmm3,[rdx+30] //original instruction, now reads the new X coord
      jmp Vac_return3
 
  VacAOB3:
